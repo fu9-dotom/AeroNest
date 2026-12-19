@@ -49,6 +49,15 @@ powershell -NoProfile -File "$out\Check-AeroNest.ps1"
 - 天气不自动定位。手动搜索城市会把关键词发给 Open-Meteo；选定后使用城市中心坐标查询天气。可在时钟菜单中关闭并清除城市。
 - 同一卡片内可以整组选中并拖回桌面，跨卡片移动和重排按单项操作。若系统开启自动排列或桌面空位不足，先检查桌面布局。
 
+## 贡献者
+
+| 贡献者 | 主要贡献 |
+| --- | --- |
+| [fu9-dotom](https://github.com/fu9-dotom) · 项目作者 | 提出桌面卡片构想，确定功能与交互设计，负责实机体验、问题反馈和版本验收。 |
+| **GPT**（OpenAI ChatGPT / [Codex](https://github.com/codex)）· AI 开发助手 | 协助实现 C++ / Qt 功能、排查桌面交互问题、验证构建并整理文档。 |
+
+[查看贡献说明](CONTRIBUTORS.md)
+
 ## 项目结构
 
 | 目录 | 内容 |
