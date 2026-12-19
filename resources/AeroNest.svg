@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>AeroNest</title>
+  <desc>Three translucent blue-cyan glass cards form a small open nest.</desc>
+  <defs>
+    <linearGradient id="rear" x1="106" y1="25" x2="220" y2="163" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#D6FFFF" stop-opacity=".96"/>
+      <stop offset=".46" stop-color="#64E9E8" stop-opacity=".91"/>
+      <stop offset="1" stop-color="#179FC8" stop-opacity=".97"/>
+    </linearGradient>
+    <linearGradient id="rearEdge" x1="110" y1="25" x2="210" y2="177" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F3FFFF"/>
+      <stop offset=".5" stop-color="#C4FFFF" stop-opacity=".84"/>
+      <stop offset="1" stop-color="#188ABF" stop-opacity=".6"/>
+    </linearGradient>
+    <linearGradient id="left" x1="43" y1="47" x2="161" y2="193" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#96DEFF" stop-opacity=".97"/>
+      <stop offset=".44" stop-color="#479FE9" stop-opacity=".96"/>
+      <stop offset="1" stop-color="#2A68C9"/>
+    </linearGradient>
+    <linearGradient id="leftEdge" x1="53" y1="49" x2="154" y2="202" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F0FBFF"/>
+      <stop offset=".65" stop-color="#9DCFF4" stop-opacity=".8"/>
+      <stop offset="1" stop-color="#3B70BE"/>
+    </linearGradient>
+    <linearGradient id="front" x1="53" y1="103" x2="188" y2="228" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#D7FFFF" stop-opacity=".96"/>
+      <stop offset=".30" stop-color="#9DF2F6" stop-opacity=".95"/>
+      <stop offset=".64" stop-color="#48CCDF" stop-opacity=".96"/>
+      <stop offset="1" stop-color="#238BC3"/>
+    </linearGradient>
+    <linearGradient id="frontEdge" x1="48" y1="109" x2="204" y2="218" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F6FFFF"/>
+      <stop offset=".56" stop-color="#C0FFFF"/>
+      <stop offset="1" stop-color="#68BBDD"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="68" y1="143" x2="187" y2="187" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F0FFFF" stop-opacity=".98"/>
+      <stop offset=".52" stop-color="#D0FFFF" stop-opacity=".94"/>
+      <stop offset="1" stop-color="#B1F7FF" stop-opacity=".92"/>
+    </linearGradient>
+  </defs>
+  <!-- Discrete translucent contact shadows preserve alpha and avoid an icon tile. -->
+  <g fill="#16486E">
+    <ellipse cx="130" cy="230" rx="76" ry="10" opacity=".035"/>
+    <ellipse cx="130" cy="229" rx="64" ry="6" opacity=".045"/>
+  </g>
+  <g transform="rotate(16 168 104)">
+    <rect x="111" y="33" width="113" height="153" rx="27" fill="#0877A3" opacity=".14"/>
+    <rect x="108" y="27" width="113" height="153" rx="27" fill="url(#rear)" stroke="url(#rearEdge)" stroke-width="2.5"/>
+    <path d="M128 39 C132 36 137 36 145 36 H188" fill="none" stroke="#FFFFFF" stroke-opacity=".7" stroke-width="3" stroke-linecap="round"/>
+    <path d="M211 74 V143" fill="none" stroke="#0D9CBE" stroke-opacity=".18" stroke-width="2" stroke-linecap="round"/>
+  </g>
+  <g transform="rotate(-15 99 126)">
+    <rect x="34" y="54" width="132" height="154" rx="27" fill="#1D427A" opacity=".12"/>
+    <rect x="32" y="49" width="132" height="154" rx="27" fill="url(#left)" stroke="url(#leftEdge)" stroke-width="2.5"/>
+    <path d="M46 86 V79 C46 67 54 62 65 62 H100" fill="none" stroke="#DDF8FF" stroke-opacity=".72" stroke-width="3" stroke-linecap="round"/>
+  </g>
+  <!-- Front card: a broad U-shaped cradle suggests a nest without using folder tabs. -->
+  <rect x="43" y="111" width="169" height="116" rx="29" fill="#0B568C" opacity=".16"/>
+  <rect x="40" y="105" width="169" height="116" rx="29" fill="url(#front)" stroke="url(#frontEdge)" stroke-width="2.8"/>
+  <path d="M56 132 C56 120 63 116 75 116 H138" fill="none" stroke="#FFFFFF" stroke-opacity=".65" stroke-width="3" stroke-linecap="round"/>
+  <path d="M73 143 V162 C73 183 88 196 110 196 H139 C161 196 177 183 177 162 V143" fill="none" stroke="#1488B3" stroke-opacity=".19" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M73 140 V159 C73 180 88 193 110 193 H139 C161 193 177 180 177 159 V140" fill="none" stroke="url(#rim)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M77 143 V158 C77 176 90 188 110 188 H139 C150 188 158 185 164 180" fill="none" stroke="#FFFFFF" stroke-opacity=".32" stroke-width="1.4" stroke-linecap="round"/>
+</svg>
