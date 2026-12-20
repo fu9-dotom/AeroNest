@@ -22,6 +22,15 @@ struct Entry {
  POINT position{};
  bool visible=false,isDirectory=false,available=true;
 };
+// Both GUI and worker mirrors invalidate the same previous pixels on entry.
+// An earlier in-flight startup/drop batch must not overwrite a newer choice.
+// This short transfer tag never becomes a persistent 32-byte cache key.
+inline bool beginDropIcon(Entry& e,const std::string& id,quint64 serial){
+ if(!startup_icons::isShortcut(id))return false;
+ e.icon=QImage{};
+ e.iconStamp=QByteArrayLiteral("drop:")+QByteArray::number(serial);
+ return true;
+}
 struct Inventory {
  native_v3::Identity identity;
  std::map<std::string,Entry> entries;
@@ -113,7 +122,7 @@ class Worker final:public QObject {
   need(SUCCEEDED(folder_->GetCurrentFolderFlags(&next.folderFlags)),"NATIVE_FOLDER_FLAGS");
   need(SUCCEEDED(folder_->GetSpacing(&next.spacing)),"NATIVE_SPACING");
   MONITORINFO monitor{sizeof monitor};need(GetMonitorInfoW(MonitorFromWindow(list,MONITOR_DEFAULTTOPRIMARY),&monitor)!=FALSE,"WORK_AREA");next.workArea=monitor.rcWork;
-  int count=0;need(SUCCEEDED(folder_->ItemCount(SVGIO_ALLVIEW,&count))&&count>=0&&count<=512,"INVENTORY_LIMIT");
+  int count=0;need(SUCCEEDED(folder_->ItemCount(SVGIO_ALLVIEW,&count))&&count>=0,"INVENTORY_COUNT");
   for(int i=0;i<count;i++){
    PITEMID_CHILD child=nullptr;need(SUCCEEDED(folder_->Item(i,&child))&&child,"INVENTORY_ITEM");
    struct Free{LPITEMIDLIST p;~Free(){CoTaskMemFree(p);}}freeChild{child};
@@ -137,7 +146,6 @@ class Worker final:public QObject {
    need(!client_.uncertain()&&identityEqual(next.identity,cache_.identity)&&
         identityEqual(next.identity,client_.identity()),"INVENTORY_VIEW_CHANGED");
    pruneInventory(next,*members);
-   need(next.entries.size()<=desktop_position_protocol::MaxItems,"INVENTORY_LIMIT");
   }
   // Hidden desktop rows intentionally stay cached. Recheck filesystem presence on
   // this existing STA inventory pass, never during GUI filtering or sorting.
@@ -221,7 +229,6 @@ public:
               const std::set<std::string>& leading={}){
   HydrationResult h;auto&r=h.result;r.identity=client_.identity();QElapsedTimer total;total.start();bool dispatched=false;
   try{
-   need(ids.size()<=native_v3::BatchMax,"HYDRATION_LIMIT");
    std::vector<native_v3::Item>items;std::vector<std::string>visible;std::set<std::string>seen;
    QElapsedTimer icons;icons.start();
    std::vector<startup_icons::Job> jobs; jobs.reserve(ids.size());
@@ -269,12 +276,12 @@ public:
  }
  // For both directions, do not publish a tentative batch in either cache.
  // Called in queue order after the joint store commits, before any new work.
- void publishBatch(const std::vector<std::string>& ids,const std::vector<native_v3::PlacedPoint>& points){
+ void publishBatch(const std::vector<std::string>& ids,const std::vector<native_v3::PlacedPoint>& points,quint64 serial){
   for(std::size_t i=0;i<ids.size();++i){
    const auto& key=ids[i];auto it=cache_.entries.find(key);
    if(it==cache_.entries.end())continue;
    it->second.visible=!points.empty();
-   if(points.empty())cache_.visible.erase(key);
+   if(points.empty()){cache_.visible.erase(key);beginDropIcon(it->second,key,serial);}
    else{it->second.position=points.at(i).actual;cache_.visible.insert(key);}
   }
  }
@@ -285,7 +292,7 @@ public:
     dispatched=true;result.receipt=client_.invoke(native_v3::Command::Rollback,{},POINT{},action.token);
    }else if(!action.batch.empty()){
     const bool leaving=action.kind==ActionKind::Leave;
-    need((leaving||action.kind==ActionKind::Enter)&&action.batch.size()<=native_v3::BatchMax,"DROP_BATCH_LIMIT");
+    need(leaving||action.kind==ActionKind::Enter,"DROP_BATCH_KIND");
     std::vector<native_v3::Item> items;items.reserve(action.batch.size());
     for(const auto& key:action.batch){
      auto it=cache_.entries.find(key);
@@ -304,8 +311,11 @@ public:
     if(it==cache_.entries.end()){enumerate();it=cache_.entries.find(action.id);}
     need(it!=cache_.entries.end(),"ITEM_NOT_IN_NATIVE_INVENTORY");
     if(action.kind==ActionKind::Enter)need(it->second.visible,"ITEM_NOT_VISIBLE");
-    // A fast drag out must not wait for a startup thumbnail.
-    if(action.kind==ActionKind::Enter)ensureIcon(it->second);
+    // Only prepare the icon ticket here; actual link pixels are queued
+    // after the membership commit. Keep the original visibility in Result
+    // in case the native action is rolled back by the layout store.
+    if(action.kind==ActionKind::Enter&&!beginDropIcon(it->second,action.id,action.serial))
+     ensureIcon(it->second);
     result.entry=it->second;
     dispatched=true;result.receipt=client_.invoke(action.kind==ActionKind::Enter?native_v3::Command::Hide:native_v3::Command::RevealPlace,it->second.item,POINT{action.native.x,action.native.y});
     if(result.receipt.complete&&result.receipt.success){it->second.visible=!result.receipt.targetHidden;if(it->second.visible){it->second.position=result.receipt.actual;cache_.visible.insert(action.id);}else cache_.visible.erase(action.id);}
@@ -313,7 +323,17 @@ public:
   }catch(const std::exception&e){result.error=QString::fromUtf8(e.what());result.receipt.complete=!dispatched;result.receipt.success=false;result.receipt.originalStateVerified=!dispatched;result.receipt.othersUnchanged=!dispatched;result.receipt.hr=E_INVALIDARG;}
   result.milliseconds=elapsed.elapsed();done(std::move(result));
  }
- void command(native_v3::Command command,std::function<void(Result)>done){Result r;r.identity=client_.identity();QElapsedTimer t;t.start();r.receipt=client_.invoke(command);r.milliseconds=t.elapsed();counters(r);done(r);}
+ void interruptPixelJobs(){
+  if(icons_)icons_->requestInterruption();
+  if(dropIcons_)dropIcons_->requestInterruption();
+ }
+ void command(native_v3::Command command,std::function<void(Result)>done){
+  // The UI has stopped consuming these pixels. Allow the current decode to
+  // finish during native restoration, not after it. Still join in stop().
+  if(command==native_v3::Command::Stop)interruptPixelJobs();
+  Result r;r.identity=client_.identity();QElapsedTimer t;t.start();
+  r.receipt=client_.invoke(command);r.milliseconds=t.elapsed();counters(r);done(r);
+ }
  void reconcile(std::function<void(bool,bool,Result)>done){
   Result result;result.identity=client_.identity();const bool restored=client_.restored();
   if(client_.uncertain())result.receipt=client_.pollReply();
@@ -321,8 +341,8 @@ public:
   // clears the original slot, or a verified lease Stop confirms restoration.
   done(restored,!client_.uncertain(),result);
  }
- void stop(std::function<void()>done){if(icons_)icons_->requestInterruption();
-  if(dropIcons_)dropIcons_->requestInterruption();
+ void stop(std::function<void()>done){
+  interruptPixelJobs();
   if(heartbeat_)heartbeat_->stop();client_.shutdown();icons_.reset();dropIcons_.reset();folder_.Release();if(root_){CoTaskMemFree(root_);root_=nullptr;}if(initialized_){CoUninitialize();initialized_=false;}done();}
 };
 }

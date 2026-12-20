@@ -8,6 +8,7 @@
 #include <atlbase.h>
 #include <QImage>
 #include <QHash>
+#include <QString>
 #include <QtGlobal>
 
 // Shell icon pixels only. Call on the transient icon STA or the desktop
@@ -66,6 +67,16 @@ inline int targetPixels(UINT dpi) {
 
 inline bool needsUpgrade(const QImage& image,UINT dpi) {
     return contentEdge(image)<targetPixels(dpi);
+}
+
+// An external .ico can be replaced without changing its .lnk timestamp.
+// Query only from the icon STA. Keep the Shell as the image decoder: do not
+// resolve / launch the target or load a shortcut-supplied executable or DLL.
+inline bool hasStandaloneIcon(PCIDLIST_ABSOLUTE absolute) {
+    SHFILEINFOW info{};
+    if(!absolute||!SHGetFileInfoW(reinterpret_cast<LPCWSTR>(absolute),0,&info,sizeof info,
+                                  SHGFI_PIDL|SHGFI_ICONLOCATION))return false;
+    return QString::fromWCharArray(info.szDisplayName).endsWith(u".ico",Qt::CaseInsensitive);
 }
 
 inline QImage extract(PCIDLIST_ABSOLUTE absolute,UINT dpi=96,QHash<int,QImage>* indices=nullptr) {

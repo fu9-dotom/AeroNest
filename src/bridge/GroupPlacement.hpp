@@ -19,7 +19,7 @@ inline bool planCells(RECT work,POINT spacing,int icon,bool align,POINT anchor,P
     const I x0=start(left,align?anchor.x:px,sx),y0=start(top,align?anchor.y:py,sy);
     if(x0>right||y0>bottom)return false;
     const I cols=(right-x0)/sx+1,rows=(bottom-y0)/sy+1;
-    if(cols*rows>262144 || cols*rows<I(count))return false;
+    if(cols*rows>262144 || static_cast<std::size_t>(cols*rows)<count)return false;
     std::vector<unsigned char> blocked(std::size_t(cols*rows),0);
     // Only the four neighbours of an existing icon can overlap its footprint.
     for(auto p:occupied){
@@ -58,7 +58,7 @@ inline bool planCells(RECT work,POINT spacing,int icon,bool align,POINT anchor,P
 // try the items' old alignment and the work-area origin before giving up.
 inline bool plan(RECT work,POINT spacing,int icon,DWORD flags,POINT anchor,POINT drop,
                  const std::vector<POINT>& occupied,std::size_t count,std::vector<POINT>& output){
-    if(count<2||count>BatchMax||(flags&FWF_AUTOARRANGE))return false;
+    if(count<2||(flags&FWF_AUTOARRANGE))return false;
     const auto tryCells=[&](bool align,POINT at){
         return detail::planCells(work,spacing,icon,align,at,drop,occupied,count,output);
     };

@@ -12,6 +12,8 @@ using Id=QString;
 inline constexpr int MaxCards=32,MaxTasks=512,MaxTitle=200,MaxNote=4000;
 inline constexpr qint64 MaxBytes=16*1024*1024;
 struct Style {int transparency=2;QColor color=QColor("#FFF3BF");int fontSize=19;};
+// anchorDip is the preferred local origin of the strip, not a temporary
+// top-left forced by expanding into the available work area (schema v2).
 struct Pose {QPointF anchorDip{30,240};QSizeF expandedSizeDip{360,234};bool collapsed=false;int scroll=0;QString screenName;};
 enum class ReminderKind {Off,AtDeadline,BeforeDeadline,Absolute};
 struct Reminder {ReminderKind kind=ReminderKind::Off;int leadMinutes=0;std::optional<QDateTime> atUtc;quint64 revision=1,submittedRevision=0;bool unread=false;};

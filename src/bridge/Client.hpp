@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "Protocol.h"
+#include "BatchTransfer.hpp"
 #include <exdisp.h>
 #include <servprov.h>
 #include <atlbase.h>
@@ -76,16 +77,18 @@ public:
   Reply reply;if(inFlight_){reply.hr=E_PENDING;return reply;}if(!connected_||!shared_||shared_->stopped){reply.hr=E_HANDLE;return reply;}
   if(command==Command::HideBatch||command==Command::RevealBatch||item.child.size()>PidlMax||item.key.size()>=TextMax||item.path.size()>=TextMax){reply.complete=true;reply.hr=E_INVALIDARG;return reply;}
   auto request=std::make_unique<Request>();request->command=LONG(command);request->rollbackToken=undo;request->point=point;request->childBytes=ULONG(item.child.size());if(!item.child.empty())memcpy(request->child,item.child.data(),item.child.size());wcscpy_s(request->key,item.key.c_str());wcscpy_s(request->path,item.path.c_str());request->hasFileId=item.hasFileId;request->volume=item.volume;memcpy(request->fileId,item.fileId.data(),16);
-  return dispatchRequest(std::move(request));
+  auto result=dispatchRequest(std::move(request));
+  // The terminal command includes the restore. A positive receipt means
+  // shutdown() only has local cleanup left, even if the server is unwinding.
+  if(command==Command::Stop&&result.complete&&result.success&&result.othersUnchanged)connected_=false;
+  return result;
  }
  Reply hideBatch(const std::vector<Item>&items){return dispatchBatch(Command::HideBatch,items,{});}
  Reply revealBatch(const std::vector<Item>&items,POINT point){return dispatchBatch(Command::RevealBatch,items,point);}
 private:
  Reply dispatchBatch(Command command,const std::vector<Item>&items,POINT point){
   Reply reply;if(inFlight_){reply.hr=E_PENDING;return reply;}if(!connected_||!shared_||shared_->stopped){reply.hr=E_HANDLE;return reply;}
-  auto request=std::make_unique<Request>();request->command=LONG(command);request->point=point;
-  if(!encodeBatch(items,request->batch,request->batchBytes,request->batchCount)){reply.complete=true;reply.hr=E_INVALIDARG;reply.originalStateVerified=true;reply.othersUnchanged=true;return reply;}
-  return dispatchRequest(std::move(request));
+  return transfer::send(command,items,point,[this](auto request){return dispatchRequest(std::move(request));});
  }
 public:
  void shutdown()noexcept{if(connected_){if(!inFlight_)try{invoke(Command::Stop);}catch(...){}connected_=false;}if(hook_){UnhookWindowsHookEx(hook_);hook_=nullptr;}}

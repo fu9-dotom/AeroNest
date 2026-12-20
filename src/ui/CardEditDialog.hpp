@@ -77,6 +77,13 @@ public:
         if(kinds_){kinds_->addItem(QStringLiteral("备忘录"),QStringLiteral("memo"));kinds_->setCurrentIndex(kinds_->findData(kind));}
         initialRaw_=name_->text();initialKind_=currentKind();
     }
+    void setPageMode(){
+        setWindowTitle(QStringLiteral("新建标签页"));
+        if(kinds_){
+            const int i=kinds_->findData(QStringLiteral("memo"));
+            if(i>=0)kinds_->removeItem(i);
+        }
+    }
     void setKindsAvailability(bool nativeAllowed,bool memoAllowed){if(!kinds_)return;auto*m=qobject_cast<QStandardItemModel*>(kinds_->model());if(!m)return;for(int i=0;i<kinds_->count();++i)m->item(i)->setEnabled(kinds_->itemData(i).toString()==u"memo"?memoAllowed:nativeAllowed);confirm_->setEnabled(!submitting_&&(currentKind()==u"memo"?memoAllowed:nativeAllowed));}
     void resolveClose(std::function<void(bool)> cb){
         if(submitting_){waiters_.push_back(std::move(cb));return;}

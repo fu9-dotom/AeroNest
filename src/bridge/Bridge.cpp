@@ -1,4 +1,5 @@
 ﻿#include "Engine.hpp"
+#include "BatchTransfer.hpp"
 #include <exdisp.h>
 #include <servprov.h>
 #include <memory>
@@ -7,6 +8,7 @@ namespace {
 struct Session;
 Session*current=nullptr;
 struct Session {
+ nv::transfer::Inbox transfers;
  nv::Handle map,owner,ready,ack;nv::Shared*wire=nullptr;std::unique_ptr<nv::Shared> header;
  CComPtr<IShellView> view;std::unique_ptr<nv::Engine> engine;HWND window=nullptr;bool externalQueued=false,notificationQueued=false,closed=false;
  static LRESULT CALLBACK windowProc(HWND h,UINT msg,WPARAM w,LPARAM l){
@@ -50,11 +52,12 @@ struct Session {
   for(int i=0;i<20;i++){LONG sequence=InterlockedCompareExchange(&wire->requestSequence,0,0);if(sequence&1)continue;MemoryBarrier();req=wire->request;MemoryBarrier();if(sequence==InterlockedCompareExchange(&wire->requestSequence,0,0)){read=true;break;}}
   if(!read||req.serial!=serial)return;
   nv::Reply reply;reply.complete=true;reply.hr=E_INVALIDARG;
-  if(req.command==LONG(nv::Command::HideBatch)||req.command==LONG(nv::Command::RevealBatch)){
-   std::vector<nv::Item> items;
-   if(nv::decodeBatch(req.batch,req.batchBytes,req.batchCount,items))
-    reply=engine->invoke(nv::Command(req.command),{},req.point,0,items);
-  }else if(!req.batchBytes&&!req.batchCount&&wmemchr(req.key,0,nv::TextMax)&&wmemchr(req.path,0,nv::TextMax)&&req.childBytes<=nv::PidlMax&&req.hasFileId<=1&&req.command>=LONG(nv::Command::Ping)&&req.command<=LONG(nv::Command::Rollback)){
+  if(nv::transfer::batchCommand(req.command)||req.command==LONG(nv::Command::PlacementPage)){
+   reply=transfers.accept(req,[this](nv::Command op,POINT where,const auto& items){
+    return engine->invoke(op,{},where,0,items);
+   });
+  }else if(!req.batchBytes&&!req.batchCount&&!req.batchOffset&&!req.batchTotal&&wmemchr(req.key,0,nv::TextMax)&&wmemchr(req.path,0,nv::TextMax)&&req.childBytes<=nv::PidlMax&&req.hasFileId<=1&&req.command>=LONG(nv::Command::Ping)&&req.command<=LONG(nv::Command::Rollback)){
+   transfers.clear();
    nv::Item item;item.key=req.key;item.path=req.path;item.child.assign(req.child,req.child+req.childBytes);item.hasFileId=req.hasFileId!=0;item.volume=req.volume;memcpy(item.fileId.data(),req.fileId,16);
    reply=engine->invoke(nv::Command(req.command),item,req.point,req.rollbackToken);
   }
@@ -69,7 +72,7 @@ struct Session {
   // Preserve only this tiny inert tombstone and Filter's fail-open delegate.
   // In particular no native view, root PIDL, snapshot, mapping or process/event
   // handle is retained per controller restart.
-  engine.reset();view.Release();header.reset();if(wire){UnmapViewOfFile(wire);wire=nullptr;}
+  transfers.clear();engine.reset();view.Release();header.reset();if(wire){UnmapViewOfFile(wire);wire=nullptr;}
   for(auto*h:{&map.h,&owner.h,&ready.h,&ack.h})if(*h&&*h!=INVALID_HANDLE_VALUE){CloseHandle(*h);*h=nullptr;}
  }
  void stop(){if(!engine||closed)return;auto reply=engine->invoke(nv::Command::Stop);if(reply.success)finish();else{InterlockedExchange(&wire->failed,1);if(!engine->hasManaged())finish();}}

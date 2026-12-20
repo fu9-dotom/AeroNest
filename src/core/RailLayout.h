@@ -5,6 +5,8 @@
 // Logical units. This module is also used by hit testing, marquee selection,
 // keyboard navigation and persisted placement. Never rotate the painter.
 namespace aero_dock {
+// Toggle restores the previous standalone view. Explicit edges are idempotent.
+enum class Placement { Toggle, Left, Right };
 inline constexpr int width=88,side=38,pitch=66,header=36,footer=34;
 inline constexpr int minimumHeight=header+2*pitch+footer;
 inline constexpr int defaultHeight=header+9*pitch+footer;

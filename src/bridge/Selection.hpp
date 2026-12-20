@@ -10,6 +10,7 @@
 #include <vector>
 #include <algorithm>
 #include <limits>
+#include "CanonicalLookup.hpp"
 
 namespace native_v3 {
 struct Selection {
@@ -17,7 +18,7 @@ struct Selection {
     std::vector<BYTE> focused, marked;
 };
 namespace selection_detail {
-inline constexpr UINT MaxRows = 4096, MaxSelected = 512, MaxPidl = 8192;
+inline constexpr UINT MaxPidl = 8192;
 inline bool valid(const std::vector<BYTE>& p) noexcept {
     if(p.size()<4 || p.size()>MaxPidl)return false;
     size_t at=0;for(unsigned n=0;n<64;++n){if(at+2>p.size())return false;
@@ -52,7 +53,7 @@ inline HRESULT readIndex(HRESULT h,int& value,int count) noexcept {
 struct Row {std::vector<BYTE> id;};
 inline HRESULT rows(IFolderView2* view,std::vector<Row>& out) {
     int count=0;auto h=view->ItemCount(SVGIO_ALLVIEW,&count);
-    if(FAILED(h))return h;if(count<0||count>int(MaxRows))return E_INVALIDARG;
+    if(FAILED(h))return h;if(count<0)return E_INVALIDARG;
     out.clear();out.reserve(size_t(count));
     for(int i=0;i<count;++i){PITEMID_CHILD raw=nullptr;h=view->Item(i,&raw);
         if(FAILED(h)||!raw){if(raw)CoTaskMemFree(raw);return FAILED(h)?h:E_FAIL;}
@@ -72,15 +73,21 @@ inline HRESULT owner(IFolderView2* view,HWND list,IShellFolder* expectedFolder) 
     CComPtr<IUnknown> a,b;if(!actualFolder||!expectedFolder||FAILED(actualFolder->QueryInterface(IID_PPV_ARGS(&a)))||FAILED(expectedFolder->QueryInterface(IID_PPV_ARGS(&b)))||a!=b)return E_INVALIDARG;
     return S_OK;
 }
-inline HRESULT locate(IShellFolder* folder,const std::vector<Row>& rows,const std::vector<BYTE>& id,int& index,ULONGLONG deadline) {
+inline HRESULT locate(IShellFolder* folder,const std::vector<Row>& rows,const std::vector<BYTE>& id,int& index,ULONGLONG deadline,
+                      const CanonicalLookup<int>* lookup=nullptr) {
     index=-1;if(id.empty())return S_OK;if(!valid(id))return E_INVALIDARG;unsigned matches=0;
+    if(GetTickCount64()>deadline)return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+    if(lookup)if(auto hit=lookup->hint(pidl(id));hit&&*hit>=0&&size_t(*hit)<rows.size()&&same(folder,rows[*hit].id,id)){
+        index=*hit;return S_OK;
+    }
     for(size_t n=0;n<rows.size();++n){if(GetTickCount64()>deadline)return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
         if(same(folder,rows[n].id,id)){index=int(n);++matches;}}
     return matches==1?S_OK:HRESULT_FROM_WIN32(matches?ERROR_DUPLICATE_TAG:ERROR_NOT_FOUND);
 }
 inline HRESULT equal(const Selection&a,const Selection&b,IShellFolder* folder,bool& result) {
-    result=false;if(a.selected.size()!=b.selected.size()||a.selected.size()>MaxSelected)return S_OK;
+    result=false;if(a.selected.size()!=b.selected.size())return S_OK;
     if(!same(folder,a.focused,b.focused)||!same(folder,a.marked,b.marked))return S_OK;
+    if(a.selected==b.selected&&std::all_of(a.selected.begin(),a.selected.end(),valid)){result=true;return S_OK;}
     std::vector<bool> used(b.selected.size(),false);const auto end=GetTickCount64()+500;
     for(auto& p:a.selected){bool found=false;for(size_t i=0;i<b.selected.size();++i){
         if(GetTickCount64()>end)return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
@@ -92,7 +99,7 @@ inline HRESULT equal(const Selection&a,const Selection&b,IShellFolder* folder,bo
 inline HRESULT Capture(IFolderView2* view,Selection& result) noexcept {
     if(!view)return E_POINTER;try{
         int count=0;auto h=view->ItemCount(SVGIO_ALLVIEW,&count);if(FAILED(h))return h;
-        if(count<0||count>int(selection_detail::MaxRows))return E_INVALIDARG;
+        if(count<0)return E_INVALIDARG;
         int focus=-1,mark=-1;
         h=selection_detail::readIndex(view->GetFocusedItem(&focus),focus,count);if(FAILED(h))return h;
         h=selection_detail::readIndex(view->GetSelectionMarkedItem(&mark),mark,count);if(FAILED(h))return h;
@@ -101,7 +108,7 @@ inline HRESULT Capture(IFolderView2* view,Selection& result) noexcept {
             if(FAILED(h)||!raw){if(raw)CoTaskMemFree(raw);return FAILED(h)?h:E_FAIL;}
             DWORD bits=0;h=view->GetSelectionState(raw,&bits);std::vector<BYTE> p;
             if(SUCCEEDED(h))h=selection_detail::copy(raw,p);CoTaskMemFree(raw);if(FAILED(h))return h;
-            if(bits&SVSI_SELECT){if(next.selected.size()>=selection_detail::MaxSelected)return E_INVALIDARG;next.selected.push_back(p);}
+            if(bits&SVSI_SELECT){next.selected.push_back(p);}
             if(n==focus)next.focused=p;if(n==mark)next.marked=std::move(p);
         }
         int end=0;h=view->ItemCount(SVGIO_ALLVIEW,&end);if(FAILED(h)||end!=count)return FAILED(h)?h:HRESULT_FROM_WIN32(ERROR_RETRY);
@@ -122,13 +129,21 @@ inline bool SelectionEqual(IShellFolder* folder,const Selection& a,const Selecti
 inline HRESULT Restore(IFolderView2* view,HWND list,IShellFolder* folder,const Selection& expected) noexcept {
     if(!view||!folder)return E_POINTER;try{
         auto h=selection_detail::owner(view,list,folder);if(FAILED(h))return h;
-        if(expected.selected.size()>selection_detail::MaxSelected)return E_INVALIDARG;
         std::vector<selection_detail::Row> rows;h=selection_detail::rows(view,rows);if(FAILED(h))return h;
+        if(expected.selected.size()>rows.size())return E_INVALIDARG;
         const auto deadline=GetTickCount64()+500;std::vector<int> selected;int focus=-1,mark=-1;
-        for(auto& p:expected.selected){int index=-1;h=selection_detail::locate(folder,rows,p,index,deadline);if(FAILED(h)||index<0)return FAILED(h)?h:E_INVALIDARG;
-            if(std::find(selected.begin(),selected.end(),index)!=selected.end())return E_INVALIDARG;selected.push_back(index);}
-        h=selection_detail::locate(folder,rows,expected.focused,focus,deadline);if(FAILED(h))return h;
-        h=selection_detail::locate(folder,rows,expected.marked,mark,deadline);if(FAILED(h))return h;
+        CanonicalLookup<int> lookup(folder);
+        if(expected.selected.size()>=lookup.threshold){
+            for(size_t n=0;n<rows.size();++n){
+                if(GetTickCount64()>deadline)return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+                if(!lookup.insert(rows[n].id,int(n)))break;
+            }
+        }
+        std::vector<bool> used(rows.size());
+        for(auto& p:expected.selected){int index=-1;h=selection_detail::locate(folder,rows,p,index,deadline,&lookup);if(FAILED(h)||index<0)return FAILED(h)?h:E_INVALIDARG;
+            if(used[index])return E_INVALIDARG;used[index]=true;selected.push_back(index);}
+        h=selection_detail::locate(folder,rows,expected.focused,focus,deadline,&lookup);if(FAILED(h))return h;
+        h=selection_detail::locate(folder,rows,expected.marked,mark,deadline,&lookup);if(FAILED(h))return h;
         // No mutations until the entire intended selection maps uniquely.
         std::vector<selection_detail::Row> fresh;h=selection_detail::rows(view,fresh);if(FAILED(h))return h;
         if(fresh.size()!=rows.size())return HRESULT_FROM_WIN32(ERROR_RETRY);

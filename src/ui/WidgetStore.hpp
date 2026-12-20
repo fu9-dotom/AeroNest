@@ -53,7 +53,7 @@ inline bool valid(const Preferences& v){
        v.shelves.size()>int(card_identity::MaxCards))return false;
     for(auto i=v.shelves.constBegin();i!=v.shelves.constEnd();++i)
         if(!card_identity::validId(i.key().toStdString())||!sane(i->anchor.x(),i->anchor.y())||
-           !std::isfinite(i->height)||i->height<=0.||i->height>20000.||i->scroll<0||i->scroll>1000000||
+           !std::isfinite(i->height)||i->height<=0.||i->height>20000.||i->scroll<0||
            i->edge< -1||i->edge>1)return false;
     return true;
 }

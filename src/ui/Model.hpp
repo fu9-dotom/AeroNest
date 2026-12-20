@@ -2,6 +2,7 @@
 #include "Protocol.h"
 #include "DynamicJointStore.hpp"
 #include "CardName.h"
+#include "TabGroups.h"
 #include <optional>
 #include <memory>
 #include <vector>
@@ -35,10 +36,12 @@ class Model {
   return {std::move(layout),next,version};
  }
  bool write(native_layout::Workspace layout,const dm::Snapshot& next,QString* error=nullptr){
-  layout.version=3;
+  layout.version=native_layout::versionForWrite(layout);
   auto projected=project(std::move(layout),next);
   if(!native_card_ui::DynamicJointStore::save(file_,projected,error))return false;
-  geometry_.cards.swap(projected.layout.cards);geometry_.version=3;dirty_=false;++epoch_;return true;
+  geometry_.cards.swap(projected.layout.cards);
+  geometry_.groups.swap(projected.layout.groups);
+  geometry_.version=projected.layout.version;dirty_=false;++epoch_;return true;
  }
  bool save(const dm::Snapshot& next){return write(geometry_,next);}
  bool commitBatchLeave(const Action& a,const native_v3::Reply& r){
@@ -88,19 +91,45 @@ public:
  bool geometryDirty()const{return dirty_;}
  void userGeometry(const Id& id,const native_layout::CardState& actual){
   for(auto& c:geometry_.cards)if(c.id.toStdString()==id){
-   if(c.anchorDip==actual.anchorDip&&c.expandedSizeDip==actual.expandedSizeDip&&c.collapsed==actual.collapsed&&c.scrollOffset==actual.scrollOffset)return;
-   c.anchorDip=actual.anchorDip;c.expandedSizeDip=actual.expandedSizeDip;c.collapsed=actual.collapsed;c.scrollOffset=actual.scrollOffset;
-   dirty_=true;++epoch_;return;
+   auto apply=[&](auto& frame){
+    if(frame.anchorDip==actual.anchorDip&&frame.expandedSizeDip==actual.expandedSizeDip&&
+       frame.collapsed==actual.collapsed&&c.scrollOffset==actual.scrollOffset)return;
+    frame.anchorDip=actual.anchorDip;frame.expandedSizeDip=actual.expandedSizeDip;
+    frame.collapsed=actual.collapsed;c.scrollOffset=actual.scrollOffset;
+    dirty_=true;++epoch_;
+   };
+   for(auto& g:geometry_.groups)if(g.pages.contains(c.id)){
+    if(g.active==c.id)apply(g);
+    return; // a stale hidden page can never overwrite the shared frame
+   }
+   apply(c);return;
   }
  }
  bool persistGeometry(QString* error=nullptr){return !dirty_||(!busy()&&!blocked_&&write(geometry_,state(),error));}
- bool createCard(native_layout::CardState desired,EditContext expected,QString* error){
+ // Structural tab edits are committed atomically with the existing membership.
+ // Switching is coalesced by the normal geometry timer and flushed on exit.
+ bool setGroups(const QVector<native_layout::TabGroup>& groups,EditContext expected,QString* error){
+  if(!editAllowed(expected))return fail(error,QStringLiteral("卡片状态已改变，请重试。"));
+  auto next=geometry_;next.groups=groups;
+  return write(std::move(next),state(),error);
+ }
+ bool selectPage(const QString& current,const QString& page,EditContext expected){
+  if(!editAllowed(expected)||!card_tabs::activate(geometry_,current,page))return false;
+  dirty_=true;++epoch_;return true;
+ }
+ bool createCard(native_layout::CardState desired,EditContext expected,QString* error,const QString& tabOf={},
+                 card_tabs::Position initialPosition=card_tabs::Position::Top){
   if(!editAllowed(expected))return fail(error,QStringLiteral("卡片状态已改变，请重新打开。"));
   const Id id=desired.id.toStdString();
   if(!card_identity::validNewId(id)||state().rows.count(id)||state().rows.size()>=card_identity::MaxCards||
      (desired.kind!=u"grid"&&desired.kind!=u"files")||!desired.itemIds.isEmpty())return fail(error,QStringLiteral("卡片类型、标识或数量无效。"));
   if(!card_name::normalize(desired.name,&desired.name,error))return false;
   auto next=geometry_;next.cards.push_back(std::move(desired));
+  if(!tabOf.isEmpty()){
+   const auto created=QString::fromStdString(id);
+   if(!card_tabs::join(next,tabOf,created,initialPosition)||!card_tabs::activate(next,tabOf,created))
+    return fail(error,QStringLiteral("原标签页已改变，请重新打开。"));
+  }
   return membership_->addEmptyCard(expected.revision,id,[&](const auto& rows){return write(std::move(next),rows,error);})==cm::Changed;
  }
  bool removeEmptyCard(const Id& id,EditContext expected,QString* error){
@@ -108,6 +137,7 @@ public:
   auto next=geometry_;
   auto it=std::find_if(next.cards.begin(),next.cards.end(),[&](const auto& c){return c.id.toStdString()==id;});
   if(it==next.cards.end())return fail(error,QStringLiteral("卡片不存在。"));
+  card_tabs::detach(next,it->id);
   next.cards.erase(it);
   return membership_->removeEmptyCard(expected.revision,id,[&](const auto& rows){return write(std::move(next),rows,error);})==cm::Changed;
  }
@@ -129,7 +159,13 @@ public:
  bool setPinned(const Id& id,bool value,EditContext expected,QString* error){
   if(!editAllowed(expected))return fail(error,QStringLiteral("卡片状态已改变，请重试。"));
   auto next=geometry_;
+  for(auto& g:next.groups)if(g.active.toStdString()==id){
+   if(g.pinned==value)return true;
+   g.pinned=value;
+   return write(std::move(next),state(),error);
+  }
   for(auto& c:next.cards)if(c.id.toStdString()==id){
+   if(groupFor(next,c.id))return false;
    if(c.pinned==value)return true;
    if(state().revision==std::numeric_limits<std::uint64_t>::max())return fail(error,QStringLiteral("版本号已达上限。"));
    c.pinned=value;
@@ -143,10 +179,7 @@ public:
  std::optional<Action> beginEnter(const std::string&id,const Id& card,QString* error=nullptr){
   if(!canMutate()||!state().rows.count(card)||owner(id)==card)return {};
   const auto from=owner(id);
-  if(!from){
-   std::size_t count=0;for(const auto& row:state().rows)count+=row.second.size();
-   if(count>=cm::MaxItems){if(error)*error=QStringLiteral("所有卡片合计最多容纳 %1 个项目；请先移出一个项目。").arg(cm::MaxItems);return {};}
-  }
+  if(error)error->clear();
   Action a{!from?ActionKind::Enter:ActionKind::LocalMove,++serial_,0,id,card,{}};
   ++epoch_;pending_=Pending{a,from,{}};return a;
  }
@@ -155,11 +188,7 @@ public:
  std::optional<Action> beginBatchEnter(std::vector<std::string> keys,const Id& card,QString* error=nullptr){
   if(!canMutate()||keys.empty()||!state().rows.count(card))return {};
   if(state().revision==std::numeric_limits<std::uint64_t>::max())return {};
-  std::size_t used=0;for(const auto& row:state().rows)used+=row.second.size();
-  if(keys.size()>cm::MaxItems-used){
-   if(error)*error=QStringLiteral("本次要添加 %1 项，卡片还可容纳 %2 项。请减少选择后重试。").arg(keys.size()).arg(cm::MaxItems-used);
-   return {};
-  }
+  if(error)error->clear();
   for(const auto& key:keys)if(!live_.count(key))return {};
   auto next=state();
   auto& row=next.rows.at(card);row.insert(row.end(),keys.begin(),keys.end());
@@ -173,13 +202,11 @@ public:
  // Reserve the whole selection, or none. The persisted membership and
  // original positions remain authoritative until all native points read back.
  std::optional<Action> beginBatchLeave(std::vector<std::string> keys,const Id& card,Point desired){
-  if(!canMutate()||keys.size()<2||keys.size()>cm::MaxItems||!state().rows.count(card)||
+  if(!canMutate()||keys.size()<2||!state().rows.count(card)||
      state().revision==std::numeric_limits<std::uint64_t>::max()||!dm::detail::validPoint(desired))return {};
   std::set<std::string> seen;
-  auto positionCount=state().positions.size();
   for(const auto& key:keys){
    if(!seen.insert(key).second||!live_.count(key)||owner(key)!=card)return {};
-   if(!state().positions.count(key)&&++positionCount>cm::MaxItems)return {};
   }
   Action a{ActionKind::Leave,++serial_,0,{},card,desired,std::move(keys)};
   ++epoch_;pending_=Pending{a,card,{}};return a;

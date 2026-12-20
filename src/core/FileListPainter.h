@@ -48,9 +48,11 @@ template<class LabelAt, class IconAt>
 inline void drawRows(QPainter &p,const QRectF &bounds,qreal phase,bool hover,const QString &name,
                  int count,LabelAt labelAt,IconAt iconAt,int first,int ghost,
                  const card_appearance::Settings& appearance = {},bool pinned=false,bool pinPending=false,
-                 int hotIndex=-1,const QSet<int>& selection={},int pressedIndex=-1,int selectedCount=0) {
+                 int hotIndex=-1,const QSet<int>& selection={},int pressedIndex=-1,int selectedCount=0,
+                 const card_tabs::Strip* strip=nullptr) {
     using namespace ac_glass_detail;
-    const int visible=rowsVisible(bounds,appearance);
+    const auto body=strip?strip->layout(bounds).body:bounds;
+    const int visible=rowsVisible(body,appearance);
     if(bounds.width()<4||bounds.height()<4)return;
     p.save();
     p.setRenderHint(QPainter::Antialiasing);
@@ -60,7 +62,7 @@ inline void drawRows(QPainter &p,const QRectF &bounds,qreal phase,bool hover,con
     const QPainterPath silhouette=card_visual::filePane(p,bounds,radius,appearance);
     p.setClipPath(silhouette,Qt::IntersectClip);
 
-    glassDrawHeader(p,bounds,card_visual::Symbol::Folder,name,count,phase<.54,pinned,pinPending,appearance,selectedCount);
+    glassDrawHeader(p,bounds,card_visual::Symbol::Folder,name,count,phase<.54,pinned,pinPending,appearance,selectedCount,strip);
     const auto fg=card_visual::foreground(appearance);
     const auto ink=[&](QRectF box,int align,const QString &text){card_visual::ink(p,box,align,text,fg);};
 
@@ -74,13 +76,13 @@ inline void drawRows(QPainter &p,const QRectF &bounds,qreal phase,bool hover,con
         if(count==0){
             font.setPixelSize(13);
             p.setFont(font);
-            ink(QRectF(bounds.left()+12,bounds.top()+header, bounds.width()-24,visible*rowHeightFor(appearance)),
-                Qt::AlignCenter,QStringLiteral("把桌面的文档或文件夹拖到这里"));
+            ink(QRectF(body.left()+12,body.top()+header,body.width()-24,visible*rowHeightFor(appearance)),
+                Qt::AlignCenter|Qt::TextWordWrap,body.width()<215.?QStringLiteral("拖入文档或文件夹"):QStringLiteral("把桌面的文档或文件夹拖到这里"));
         }
         for(int j=0;j<visible&&first+j<count;++j){
             const auto i=first+j;
-            const auto box=row(bounds,j,appearance);
-            if(box.top()>=bounds.bottom()-4)break;
+            const auto box=row(body,j,appearance);
+            if(box.top()>=body.bottom()-4)break;
             // The inset is purely visual: keep the entire row as a target.
             const auto wash=fg.lightness()<128?QColor(249,253,255,67):QColor(229,240,255,19);
             p.setPen(QPen(QColor(255,255,255,fg.lightness()<128?76:28),.7));
@@ -94,12 +96,12 @@ inline void drawRows(QPainter &p,const QRectF &bounds,qreal phase,bool hover,con
                 p.drawRoundedRect(box.adjusted(0,1,0,-1),8,8);
             }
             drawOriginal(p,centered(QPointF(box.left()+glyphCenterInset,box.center().y()),glyphSize,glyphSize),iconAt(i));
-            const QRectF label=labelBox(bounds,j,appearance);
+            const QRectF label=labelBox(body,j,appearance);
             ink(label,Qt::AlignLeft|Qt::AlignVCenter,
                 card_text::elide(labelAt(i),font,Qt::ElideMiddle,label.width()));
         }
         if(hover&&count>visible){
-            const auto r=track(bounds,appearance);
+            const auto r=track(body,appearance);
             const qreal thumb=qMin(r.height(),qMax(22.0,r.height()*visible/count));
             const qreal dy=(r.height()-thumb)*first/(count-visible);
             auto tint=fg;tint.setAlpha(113);

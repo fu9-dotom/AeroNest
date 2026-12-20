@@ -109,7 +109,7 @@ MemoCardWindow::MemoCardWindow(Card c,DesktopHooks hooks,QWidget* parent):QWidge
   // OutCubic can round to the final QRect before finished(). In that case
   // there is no last resize to invalidate the tape, page edges and margins.
   update();
-  QTimer::singleShot(0,this,[this]{guard_=true;scroll_->verticalScrollBar()->setValue(pose_.scroll);guard_=false;animating_=false;commitGeometry();if(!pendingLocate_.isEmpty())performLocate();});});
+  QTimer::singleShot(0,this,[this]{guard_=true;scroll_->verticalScrollBar()->setValue(pose_.scroll);guard_=false;animating_=false;commitGeometry(GeometryChange::Fold);if(!pendingLocate_.isEmpty())performLocate();});});
  setRows({});updatePalette();
 }
 HWND MemoCardWindow::hwnd()const{return reinterpret_cast<HWND>(const_cast<MemoCardWindow*>(this)->winId());}
@@ -123,14 +123,31 @@ bool MemoCardWindow::present(QString* error){if(!prepared_&&!prepare(error))retu
 bool MemoCardWindow::readyForGeometry()const{return prepared_&&!pressed_&&!animating_&&pendingLocate_.isEmpty()&&!scrollCommit_.isActive();}
 bool MemoCardWindow::restorePose(Pose p){if(pressed_||animating_)return false;QScreen* screen=nullptr;for(auto s:QGuiApplication::screens())if(s->name()==p.screenName){screen=s;break;}if(!screen)screen=QGuiApplication::primaryScreen();if(!screen)return false;
  const QRect work=screen->availableGeometry();p.expandedSizeDip={std::clamp(p.expandedSizeDip.width(),double(std::min(260,work.width())),double(work.width())),std::clamp(p.expandedSizeDip.height(),double(std::min(160,work.height())),double(work.height()))};
- QSize size=p.collapsed?QSize(std::min(360,int(p.expandedSizeDip.width())),48):p.expandedSizeDip.toSize();QPoint at=work.topLeft()+p.anchorDip.toPoint();at.setX(std::clamp(at.x(),work.left(),std::max(work.left(),work.right()+1-size.width())));at.setY(std::clamp(at.y(),work.top(),std::max(work.top(),work.bottom()+1-size.height())));
- guard_=true;scrollCommit_.stop();pose_=p;pose_.screenName=screen->name();pose_.anchorDip=at-work.topLeft();targetCollapsed_=p.collapsed;syncHeader();setGeometry(QRect(at,size));update();scroll_->verticalScrollBar()->setValue(p.scroll);guard_=false;confirmed_=pose_;confirmedRect_=geometry();return true;
+ const auto frames=geometry::foldFrames(work.topLeft()+p.anchorDip.toPoint(),p.expandedSizeDip.toSize(),work);
+ guard_=true;scrollCommit_.stop();pose_=p;pose_.screenName=screen->name();
+ pose_.anchorDip=frames.strip.topLeft()-work.topLeft();
+ targetCollapsed_=p.collapsed;syncHeader();
+ setGeometry(p.collapsed?frames.strip:frames.panel);update();
+ scroll_->verticalScrollBar()->setValue(p.scroll);guard_=false;
+ confirmed_=pose_;confirmedRect_=geometry();return true;
 }
 bool MemoCardWindow::setCollapsed(bool value){
- if(!prepared_||pressed_||animating_)return false;if(value==pose_.collapsed)return true;auto screen=nearestScreen(frameGeometry().center());if(!screen)return false;
- scrollCommit_.stop();targetCollapsed_=value;animating_=true;animationWork_=screen->availableGeometry();
- const QSize target=value?QSize(std::min(360,int(pose_.expandedSizeDip.width())),48):pose_.expandedSizeDip.toSize();
- animation_.setStartValue(geometry());animation_.setEndValue(geometry::constrain(QRect(pos(),target),animationWork_,value?QSize(200,48):QSize(260,160)));animation_.start();return true;
+ if(!prepared_||pressed_||animating_)return false;
+ if(value==pose_.collapsed)return true;
+ auto screen=nearestScreen(frameGeometry().center());if(!screen)return false;
+ scrollCommit_.stop();targetCollapsed_=value;animating_=true;
+ animationWork_=screen->availableGeometry();
+ const QPoint anchor=screen->name()==pose_.screenName
+     ?animationWork_.topLeft()+pose_.anchorDip.toPoint():pos();
+ const auto frames=geometry::foldFrames(anchor,pose_.expandedSizeDip.toSize(),animationWork_);
+ {
+  // Reusing a completed QVariantAnimation can emit its previous endpoint
+  // as we replace the values. Do not show or commit that intermediate frame.
+  const QSignalBlocker block(animation_);
+  animation_.setStartValue(geometry());
+  animation_.setEndValue(value?frames.strip:frames.panel);
+ }
+ animation_.start();return true;
 }
 // Never squeeze the paper ornament and footer into the 48-DIP strip.
 // Painting and child geometry switch together, without saving an intermediate pose.
@@ -362,9 +379,30 @@ void MemoCardWindow::mouseMoveEvent(QMouseEvent*e){
  const auto r=edges_?geometry::resize(pressRect_,edges_,delta,work):geometry::constrain(pressRect_.translated(delta),work,pose_.collapsed?QSize(200,48):QSize(260,160));
  setGeometry(r);e->accept();
 }
-void MemoCardWindow::mouseReleaseEvent(QMouseEvent*e){if(e->button()==Qt::LeftButton&&pressed_){pressed_=false;releaseMouse();commitGeometry();e->accept();}}
+void MemoCardWindow::mouseReleaseEvent(QMouseEvent*e){if(e->button()==Qt::LeftButton&&pressed_){pressed_=false;releaseMouse();commitGeometry(GeometryChange::Gesture);e->accept();}}
 void MemoCardWindow::cancelGesture(){if(!pressed_)return;pressed_=false;releaseMouse();restorePose(confirmed_);}
-void MemoCardWindow::commitGeometry(){if(guard_||pressed_||animating_)return;auto target=nearestScreen(frameGeometry().center());if(!target)return;setGeometry(geometry::constrain(geometry(),target->availableGeometry(),pose_.collapsed?QSize(200,48):QSize(260,160)));if(hooks_.place&&!hooks_.place(hwnd())){restorePose(confirmed_);return;}auto screen=QGuiApplication::screenAt(frameGeometry().center());if(!screen)screen=QGuiApplication::primaryScreen();if(!screen)return;pose_.screenName=screen->name();pose_.anchorDip=pos()-screen->availableGeometry().topLeft();if(!pose_.collapsed){pose_.expandedSizeDip=size();pose_.scroll=scroll_->verticalScrollBar()->value();}confirmed_=pose_;confirmedRect_=geometry();if(geometry_)geometry_(pose_);}
+void MemoCardWindow::commitGeometry(GeometryChange change){
+ if(guard_||pressed_||animating_)return;
+ auto screen=nearestScreen(frameGeometry().center());if(!screen)return;
+ const auto work=screen->availableGeometry();
+ setGeometry(geometry::constrain(geometry(),work,pose_.collapsed?QSize(200,48):QSize(260,160)));
+ if(hooks_.place&&!hooks_.place(hwnd())){restorePose(confirmed_);return;}
+ const bool changedScreen=screen->name()!=pose_.screenName;
+ const QPoint local=pos()-work.topLeft();
+ // Only an explicit move/resize establishes a new anchor. A click without
+ // movement or a horizontal drag must not erase the saved bottom position.
+ if(changedScreen||pose_.collapsed){
+  pose_.anchorDip=local;
+ }else if(change==GeometryChange::Gesture){
+  if(x()!=pressRect_.x()||width()!=pressRect_.width())pose_.anchorDip.setX(local.x());
+  if(y()!=pressRect_.y()||height()!=pressRect_.height())pose_.anchorDip.setY(local.y());
+ }
+ pose_.screenName=screen->name();
+ if(!pose_.collapsed){
+  pose_.expandedSizeDip=size();pose_.scroll=scroll_->verticalScrollBar()->value();
+ }
+ confirmed_=pose_;confirmedRect_=geometry();if(geometry_)geometry_(pose_);
+}
 bool MemoCardWindow::event(QEvent* e){
  if(e->type()==QEvent::UngrabMouse||e->type()==QEvent::WindowDeactivate)cancelGesture();
  if(e->type()==QEvent::ToolTip&&title_&&!pressed_&&!animating_){

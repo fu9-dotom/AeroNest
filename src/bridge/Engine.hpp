@@ -24,7 +24,12 @@ struct OrdinalLess{bool operator()(const std::wstring&a,const std::wstring&b)con
 struct NativeRow{std::wstring key,path;std::vector<BYTE> child;POINT point{};};
 using NativeRows=std::map<std::wstring,NativeRow,OrdinalLess>;
 struct NativeSnapshot{NativeRows rows;Selection selection;DWORD flags=0;FOLDERVIEWMODE mode=FVM_AUTO;int icon=0;POINT spacing{};};
-struct Managed {Item item;NativeRow original;};
+struct Managed {
+ Item item;
+ NativeRow original;
+ // A zero stamp leaves us on the full-refresh path. Never persist the stamp.
+ LONGLONG changeAtHide=0;
+};
 using ManagedSet=std::map<std::wstring,Managed,OrdinalLess>;
 class Engine;
 class Filter final:public IShellFolderViewCB,public IFolderFilter {
@@ -44,6 +49,9 @@ public:CComPtr<IShellFolderViewCB> previous;CComPtr<IFolderFilter> priorFilter;
 class Engine {
  CComPtr<IShellView> view_;CComPtr<IFolderView2> fv_;CComPtr<IShellFolder> folder_;CComPtr<IShellFolderView> old_;
  Pidl root_;HWND def_=nullptr,list_=nullptr;DWORD pid_=0,tid_=0;Filter*filter_=nullptr;bool attached_=false,active_=true,busy_=false,redraw_=true,compromised_=false;
+ // This cache only stores owned keys. A stale key cannot authorize a
+ // different row: every hit still resolves against the current managed set.
+ std::unique_ptr<CanonicalLookup<std::wstring>> lookup_;
  ManagedSet managed_;NativeSnapshot lastStable_,recoveryFull_;ULONGLONG generation_=1;bool notificationPending_=false;std::function<void()> scheduleNotification_;
  struct SelectionRetention {bool valid=false;Selection full,projected;};SelectionRetention selectionRetention_;
  struct Undo {ULONGLONG token=0;DWORD input=0;NativeSnapshot before;ManagedSet managed;SelectionRetention retention;};Undo undo_;
@@ -56,14 +64,34 @@ class Engine {
  ~Engine(){if(filter_)filter_->disarm();/* A tiny fail-open callback stub remains resident for native cached references. */}
  bool owner()const{DWORD p=0;HWND actual=nullptr;return GetCurrentThreadId()==tid_&&GetCurrentProcessId()==pid_&&GetWindowThreadProcessId(def_,&p)==tid_&&p==pid_&&IsChild(def_,list_)&&view_->GetWindow(&actual)==S_OK&&actual==def_;}
  static DWORD inputStamp(){LASTINPUTINFO i{sizeof(i),0};check(GetLastInputInfo(&i)!=FALSE,"INPUT");return i.dwTime;}
- NativeSnapshot capture(){
+ NativeSnapshot capture(bool closing=false){
   check(owner(),"VIEW_OWNER_CHANGED");NativeSnapshot out;check(fv_->GetCurrentFolderFlags(&out.flags)==S_OK&&fv_->GetViewModeAndIconSize(&out.mode,&out.icon)==S_OK&&fv_->GetSpacing(&out.spacing)==S_OK,"VIEW_SETTINGS");
-  int n=0;check(fv_->ItemCount(SVGIO_ALLVIEW,&n)==S_OK&&n>=0&&n<=4000,"ITEM_COUNT");
+  int n=0;check(fv_->ItemCount(SVGIO_ALLVIEW,&n)==S_OK&&n>=0,"ITEM_COUNT");
+  // During terminal restore Item(i) already returns the very PIDL needed
+  // for selection. Avoid a second enumeration, preserving focus and mark.
+  int focus=-1,mark=-1;
+  const auto selectionIndices=[&](int& f,int& m){
+   check(SUCCEEDED(selection_detail::readIndex(fv_->GetFocusedItem(&f),f,n))&&
+         SUCCEEDED(selection_detail::readIndex(fv_->GetSelectionMarkedItem(&m),m,n)),"SELECTION_INDICES");
+  };
+  if(closing)selectionIndices(focus,mark);
   for(int i=0;i<n;i++){PITEMID_CHILD raw=nullptr;check(fv_->Item(i,&raw)==S_OK&&raw,"ITEM");Pidl child(raw),full(ILCombine(root_.get(),raw));check(bool(full),"FULL_ITEM");
    PWSTR name=nullptr,path=nullptr;check(SHGetNameFromIDList(full.get(),SIGDN_DESKTOPABSOLUTEPARSING,&name)==S_OK&&name,"ITEM_NAME");
    NativeRow r;r.key=name;CoTaskMemFree(name);if(SUCCEEDED(SHGetNameFromIDList(full.get(),SIGDN_FILESYSPATH,&path))&&path)r.path=path;CoTaskMemFree(path);
-   r.child=childCopy(raw);check(fv_->GetItemPosition(raw,&r.point)==S_OK,"ITEM_POINT");check(out.rows.emplace(r.key,std::move(r)).second,"DUPLICATE_ITEM");}
-  check(SUCCEEDED(Capture(fv_,out.selection)),"SELECTION_CAPTURE");int after=-1;check(fv_->ItemCount(SVGIO_ALLVIEW,&after)==S_OK&&after==n,"ENUM_RACE");return out;
+   r.child=childCopy(raw);
+   if(closing){
+    DWORD bits=0;
+    check(selection_detail::valid(r.child)&&SUCCEEDED(fv_->GetSelectionState(raw,&bits)),"SELECTION_CAPTURE");
+    if(bits&SVSI_SELECT)out.selection.selected.push_back(r.child);
+    if(i==focus)out.selection.focused=r.child;
+    if(i==mark)out.selection.marked=r.child;
+   }
+   check(fv_->GetItemPosition(raw,&r.point)==S_OK,"ITEM_POINT");check(out.rows.emplace(r.key,std::move(r)).second,"DUPLICATE_ITEM");}
+  if(closing){
+   int f=-1,m=-1;selectionIndices(f,m);
+   check(f==focus&&m==mark,"SELECTION_RACE");
+  }else check(SUCCEEDED(Capture(fv_,out.selection)),"SELECTION_CAPTURE");
+  int after=-1;check(fv_->ItemCount(SVGIO_ALLVIEW,&after)==S_OK&&after==n,"ENUM_RACE");return out;
  }
  static bool sameConfig(const NativeSnapshot&a,const NativeSnapshot&b){return a.flags==b.flags&&a.mode==b.mode&&a.icon==b.icon&&a.spacing.x==b.spacing.x&&a.spacing.y==b.spacing.y;}
  bool sameLayout(const NativeSnapshot&a,const NativeSnapshot&b,bool selection=true){if(!sameConfig(a,b)||a.rows.size()!=b.rows.size())return false;for(auto&x:a.rows){auto y=b.rows.find(x.first);if(y==b.rows.end()||x.second.point.x!=y->second.point.x||x.second.point.y!=y->second.point.y)return false;}return !selection||SelectionEqual(folder_,a.selection,b.selection);}
@@ -71,30 +99,79 @@ class Engine {
  // native layout is once again internally consistent and drawing is enabled.
  void pump(){MSG m{};const UINT ranges[][2]={{0,WM_CLOSE-1},{WM_CLOSE+1,WM_QUIT-1},{WM_QUIT+1,WM_KEYFIRST-1},{WM_KEYLAST+1,WM_COMMAND-1},{WM_TIMER,WM_TIMER},{WM_HSCROLL,WM_MOUSEFIRST-1},{WM_MOUSELAST+1,0xFFFF}};
   for(auto&range:ranges){int limit=0;while(limit++<80&&PeekMessageW(&m,nullptr,range[0],range[1],PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}}}
- NativeSnapshot captureStable(ULONGLONG deadline=0){if(!deadline)deadline=GetTickCount64()+1200;NativeSnapshot previous;bool have=false;
-  for(;;){try{auto now=capture();if(have&&sameLayout(previous,now))return now;previous=std::move(now);have=true;}catch(...){have=false;}
+ NativeSnapshot captureStable(ULONGLONG deadline=0,bool closing=false){if(!deadline)deadline=GetTickCount64()+1200;NativeSnapshot previous;bool have=false;
+  for(;;){try{auto now=capture(closing);if(have&&sameLayout(previous,now))return now;previous=std::move(now);have=true;}catch(...){have=false;}
    check(GetTickCount64()<deadline,"MODEL_STABILITY_TIMEOUT");pump();Sleep(12);}
  }
- NativeSnapshot waitModel(const NativeSnapshot&goal,LONG evaluationBefore=-1){auto deadline=GetTickCount64()+1500;NativeSnapshot previous;bool have=false;
-  for(;;){pump();try{auto now=capture();bool keys=sameConfig(goal,now)&&goal.rows.size()==now.rows.size();
-   for(auto&x:goal.rows)keys=keys&&now.rows.count(x.first);if(evaluationBefore>=0)keys=keys&&filterCalls>evaluationBefore;
-   if(keys&&have&&sameLayout(previous,now))return now;previous=std::move(now);have=keys;}catch(...){have=false;}
-   check(GetTickCount64()<deadline,"EXPECTED_MODEL_TIMEOUT");Sleep(12);}
+ NativeSnapshot waitModel(const NativeSnapshot&goal,LONG evaluationBefore=-1,bool closing=false){
+  // On exit Explorer can spend more than 1.5 s re-enumerating the public
+  // and personal desktop. Do not roll back just as its first full snapshot
+  // appears. The grace period is a limit, not a delay on the normal path.
+  const auto deadline=GetTickCount64()+(closing?4200:1500);
+  NativeSnapshot previous;bool have=false;
+  for(;;){
+   pump();
+   try{
+    int count=-1;
+    // During a refresh the view may be temporarily empty or half populated.
+    // Skip expensive name/position reads until a complete view is possible.
+    // The two snapshots below still validate the entire identity set.
+    if(closing&&(fv_->ItemCount(SVGIO_ALLVIEW,&count)!=S_OK||count<0||
+                 static_cast<size_t>(count)!=goal.rows.size())){
+     have=false;
+    }else{
+     auto now=capture(closing);
+     bool keys=sameConfig(goal,now)&&goal.rows.size()==now.rows.size();
+     for(const auto& x:goal.rows)if(!keys||!now.rows.count(x.first)){keys=false;break;}
+     if(evaluationBefore>=0)keys=keys&&filterCalls>evaluationBefore;
+     if(keys&&have&&sameLayout(previous,now))return now;
+     previous=std::move(now);have=keys;
+    }
+   }catch(...){have=false;}
+   check(GetTickCount64()<deadline,"EXPECTED_MODEL_TIMEOUT");Sleep(12);
+  }
  }
  bool matches(PCUITEMID_CHILD a,const Managed&m){return canonical(folder_,a,reinterpret_cast<PCUIDLIST_RELATIVE>(m.item.child.data()));}
- static bool fileIdentity(const Item&i){
+ static bool fileIdentity(const Item&i,LONGLONG* change=nullptr){
+  if(change)*change=0;
   if(!i.hasFileId)return true;if(i.path.empty())return false;Handle f(CreateFileW(i.path.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr));
-  FILE_ID_INFO id{};FILE_ATTRIBUTE_TAG_INFO tag{};return f.h!=INVALID_HANDLE_VALUE&&GetFileInformationByHandleEx(f.h,FileIdInfo,&id,sizeof(id))&&id.VolumeSerialNumber==i.volume&&!memcmp(id.FileId.Identifier,i.fileId.data(),16)&&GetFileInformationByHandleEx(f.h,FileAttributeTagInfo,&tag,sizeof(tag))&&!(tag.FileAttributes&FILE_ATTRIBUTE_REPARSE_POINT);
+  FILE_ID_INFO id{};FILE_ATTRIBUTE_TAG_INFO tag{};
+  if(f.h==INVALID_HANDLE_VALUE||!GetFileInformationByHandleEx(f.h,FileIdInfo,&id,sizeof(id))||
+     id.VolumeSerialNumber!=i.volume||memcmp(id.FileId.Identifier,i.fileId.data(),16)||
+     !GetFileInformationByHandleEx(f.h,FileAttributeTagInfo,&tag,sizeof(tag))||
+     (tag.FileAttributes&FILE_ATTRIBUTE_REPARSE_POINT))return false;
+  if(change&&!(tag.FileAttributes&(FILE_ATTRIBUTE_HIDDEN|FILE_ATTRIBUTE_SYSTEM|FILE_ATTRIBUTE_OFFLINE))){
+   FILE_BASIC_INFO info{};
+   if(GetFileInformationByHandleEx(f.h,FileBasicInfo,&info,sizeof info))*change=info.ChangeTime.QuadPart;
+  }
+  return true;
+ }
+ const Managed* indexedMember(PCUITEMID_CHILD p){
+  if(lookup_)if(auto key=lookup_->hint(p)){
+   const auto found=managed_.find(*key);
+   if(found!=managed_.end()&&matches(p,found->second))return &found->second;
+  }
+  return nullptr;
  }
  bool allow(IShellFolder*f,PCUITEMID_CHILD p){++filterCalls;if(!active_||!f||!p)return true;CComPtr<IUnknown>a,b;if(FAILED(f->QueryInterface(IID_PPV_ARGS(&a)))||FAILED(folder_->QueryInterface(IID_PPV_ARGS(&b)))||a!=b)return true;
+  if(const auto* hit=indexedMember(p);hit&&fileIdentity(hit->item)){++filterExcludes;return false;}
   for(auto&x:managed_)if(matches(p,x.second)&&fileIdentity(x.second.item)){++filterExcludes;return false;}return true;
  }
  void attach(){if(attached_)return;CComPtr<IShellFolderViewCB> prior;check(old_->SetCallback(filter_,&prior)==S_OK,"ATTACH_CALLBACK");filter_->previous=prior;filter_->priorFilter.Release();if(prior)prior->QueryInterface(IID_PPV_ARGS(&filter_->priorFilter));attached_=true;}
  void detach(){if(!attached_)return;CComPtr<IShellFolderViewCB> replaced;check(old_->SetCallback(filter_->previous,&replaced)==S_OK,"DETACH_CALLBACK");
   CComPtr<IUnknown>a,b;if(replaced)replaced->QueryInterface(IID_PPV_ARGS(&a));filter_->QueryInterface(IID_PPV_ARGS(&b));
   if(a!=b){CComPtr<IShellFolderViewCB> ignored;old_->SetCallback(replaced,&ignored);attached_=false;throw std::runtime_error("CALLBACK_CONFLICT");}attached_=false;}
- NativeSnapshot project(NativeSnapshot full){for(auto&x:managed_)for(auto it=full.rows.begin();it!=full.rows.end();){if(canonical(folder_,reinterpret_cast<PCUIDLIST_RELATIVE>(it->second.child.data()),reinterpret_cast<PCUIDLIST_RELATIVE>(x.second.item.child.data())))it=full.rows.erase(it);else++it;}
-  auto remove=[&](const std::vector<BYTE>&p){if(p.empty())return false;for(auto&x:managed_)if(canonical(folder_,reinterpret_cast<PCUIDLIST_RELATIVE>(p.data()),reinterpret_cast<PCUIDLIST_RELATIVE>(x.second.item.child.data())))return true;return false;};
+ NativeSnapshot project(NativeSnapshot full){
+  auto remove=[&](const std::vector<BYTE>&p){
+   if(p.empty())return false;
+   const auto child=reinterpret_cast<PCUITEMID_CHILD>(p.data());
+   if(indexedMember(child))return true;
+   for(auto&x:managed_)if(matches(child,x.second))return true;
+   return false;
+  };
+  for(auto it=full.rows.begin();it!=full.rows.end();){
+   if(remove(it->second.child))it=full.rows.erase(it);else ++it;
+  }
   full.selection.selected.erase(std::remove_if(full.selection.selected.begin(),full.selection.selected.end(),remove),full.selection.selected.end());if(remove(full.selection.focused))full.selection.focused.clear();if(remove(full.selection.marked))full.selection.marked.clear();return full;}
  NativeSnapshot rebuildGoal(const NativeSnapshot&before){auto goal=before;for(auto&x:managed_)goal.rows.erase(x.second.original.key);return project(std::move(goal));}
  RECT visibleArea(POINT requested)const{
@@ -124,7 +201,7 @@ class Engine {
  }
  static std::vector<std::wstring> planReveal(NativeSnapshot& goal,const ManagedSet& managed,
         const std::vector<Item>& items,RECT work,POINT drop,std::vector<PlacedPoint>& places){
-  check(items.size()>=2&&items.size()<=BatchMax,"GROUP_SIZE");
+  check(items.size()>=2,"GROUP_SIZE");
   std::vector<std::wstring> keys;keys.reserve(items.size());
   std::vector<POINT> occupied;occupied.reserve(goal.rows.size());
   for(const auto& x:goal.rows)occupied.push_back(x.second.point);
@@ -150,10 +227,23 @@ class Engine {
   }
   return keys;
  }
- void batch(NativeSnapshot&goal,const std::wstring&snapTarget=L"",const std::vector<std::wstring>&group={}){
-  auto now=capture();check(sameConfig(goal,now)&&now.rows.size()==goal.rows.size(),"BATCH_VIEW_CHANGED");
+ void batch(NativeSnapshot&goal,const std::wstring&snapTarget=L"",const std::vector<std::wstring>&group={},
+            const NativeSnapshot* settledExit=nullptr){
+  // waitModel has just supplied two matching observations. On the owner
+  // thread nothing is dispatched between that read and this call.
+  NativeSnapshot snapshot;
+  if(!settledExit)snapshot=capture();
+  const auto& now=settledExit?*settledExit:snapshot;
+  check(sameConfig(goal,now)&&now.rows.size()==goal.rows.size(),"BATCH_VIEW_CHANGED");
   std::vector<PCUITEMID_CHILD> children;std::vector<POINT> points;
-  for(auto&x:goal.rows){auto f=now.rows.find(x.first);check(f!=now.rows.end()&&canonical(folder_,reinterpret_cast<PCUIDLIST_RELATIVE>(x.second.child.data()),reinterpret_cast<PCUIDLIST_RELATIVE>(f->second.child.data())),"BATCH_ID_CHANGED");children.push_back(reinterpret_cast<PCUITEMID_CHILD>(f->second.child.data()));points.push_back(x.second.point);}
+  for(auto& x:goal.rows){
+   auto f=now.rows.find(x.first);
+   check(f!=now.rows.end()&&canonical(folder_,reinterpret_cast<PCUIDLIST_RELATIVE>(x.second.child.data()),
+        reinterpret_cast<PCUIDLIST_RELATIVE>(f->second.child.data())),"BATCH_ID_CHANGED");
+   if(settledExit&&!(goal.flags&FWF_AUTOARRANGE)&&x.second.point.x==f->second.point.x&&x.second.point.y==f->second.point.y)continue;
+   children.push_back(reinterpret_cast<PCUITEMID_CHILD>(f->second.child.data()));
+   points.push_back(x.second.point);
+  }
   if(!children.empty()){check(fv_->SelectAndPositionItems(UINT(children.size()),children.data(),points.data(),SVSI_POSITIONITEM|SVSI_NOSTATECHANGE)==S_OK,"POSITION_BATCH");++positionBatches;}
   if(!snapTarget.empty()||!group.empty()){
    const auto after=capture();
@@ -180,14 +270,84 @@ class Engine {
     }
    }
   }
-  check(SUCCEEDED(Restore(fv_,list_,folder_,goal.selection)),"SELECTION_RESTORE");check(sameLayout(goal,capture()),"BATCH_READBACK");
+  // No list-view write if neither the selection nor any coordinates changed.
+  // A position batch can disturb focus: recheck it after an actual write.
+  if(!settledExit||!(children.empty()?SelectionEqual(folder_,now.selection,goal.selection):Equal(fv_,folder_,goal.selection)))
+   check(SUCCEEDED(Restore(fv_,list_,folder_,goal.selection)),"SELECTION_RESTORE");
+  // A settled exit goes straight to show(), whose pre-paint readback
+  // performs this same full verification before permitting any redraw.
+  if(!settledExit)check(sameLayout(goal,capture()),"BATCH_READBACK");
  }
  void setRedraw(bool value){check(fv_->SetRedraw(value?TRUE:FALSE)==S_OK,"REDRAW");redraw_=value;if(value)++redrawOn;else++redrawOff;}
- void show(const NativeSnapshot&goal){check(sameLayout(goal,capture()),"PREPAINT_LAYOUT");lastStable_=goal;setRedraw(true);RedrawWindow(def_,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);check(sameLayout(goal,capture()),"POSTPAINT_LAYOUT");}
+ void show(const NativeSnapshot&goal,bool closing=false){
+  check(sameLayout(goal,capture(closing)),"PREPAINT_LAYOUT");
+  lastStable_=goal;setRedraw(true);
+  RedrawWindow(def_,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+  check(sameLayout(goal,capture(closing)),"POSTPAINT_LAYOUT");
+ }
  void refreshModel(){check(view_->Refresh()==S_OK,"REFRESH");++refreshes;}
- const NativeRow& find(const NativeSnapshot&snap,const Item&i){check(pidlValid(i.child.data(),ULONG(i.child.size())),"REQUEST_PIDL");const NativeRow*found=nullptr;
-  for(auto&x:snap.rows)if(canonical(folder_,reinterpret_cast<PCUIDLIST_RELATIVE>(x.second.child.data()),reinterpret_cast<PCUIDLIST_RELATIVE>(i.child.data()))){check(!found,"AMBIGUOUS_TARGET");found=&x.second;}check(found,"TARGET_NOT_VISIBLE");
-  if(!i.path.empty())check(CompareStringOrdinal(found->path.c_str(),-1,i.path.c_str(),-1,TRUE)==CSTR_EQUAL,"TARGET_PATH");check(fileIdentity(i),"TARGET_FILE_ID");return *found;}
+ const NativeRow& find(const NativeSnapshot&snap,const Item&i,const CanonicalLookup<const NativeRow*>* lookup=nullptr,LONGLONG* change=nullptr){
+  check(pidlValid(i.child.data(),ULONG(i.child.size())),"REQUEST_PIDL");
+  const auto child=reinterpret_cast<PCUIDLIST_RELATIVE>(i.child.data());
+  const auto same=[&](const NativeRow& row){return canonical(folder_,reinterpret_cast<PCUIDLIST_RELATIVE>(row.child.data()),child);};
+  const NativeRow*found=nullptr;
+  if(lookup)if(auto hint=lookup->hint(child);hint&&same(**hint))found=*hint;
+  if(!found)for(auto&x:snap.rows)if(same(x.second)){check(!found,"AMBIGUOUS_TARGET");found=&x.second;}
+  check(found,"TARGET_NOT_VISIBLE");
+  if(!i.path.empty())check(CompareStringOrdinal(found->path.c_str(),-1,i.path.c_str(),-1,TRUE)==CSTR_EQUAL,"TARGET_PATH");check(fileIdentity(i,change),"TARGET_FILE_ID");return *found;}
+ // Only attempt to repopulate rows the active view itself supplied. This is
+ // a bounded optimisation, not a limit on how many items a card can hold.
+ // Any refusal, partial insertion, identity or position discrepancy falls
+ // back to the ordinary authoritative refresh with redraw still suspended.
+ bool refillForStop(const ManagedSet& prior,const NativeSnapshot& before,NativeSnapshot& goal){
+  if(!old_||attached_||!owner()||notificationPending_||!filter_||filter_->priorFilter||
+     (before.flags&FWF_AUTOARRANGE)||prior.empty()||prior.size()>256||
+     goal.rows.size()!=before.rows.size()+prior.size())return false;
+  const auto deadline=GetTickCount64()+200;
+  wchar_t lastFixed=0;
+  try{
+   for(const auto& entry:prior){
+    const auto& m=entry.second;
+    const auto& path=m.original.path;
+    LONGLONG change=0;
+    if(!m.item.hasFileId||!m.changeAtHide||path.size()<4||path[1]!=L':'||path[2]!=L'\\'||
+       !pidlValid(m.original.child.data(),ULONG(m.original.child.size()))||
+       !fileIdentity(m.item,&change)||change!=m.changeAtHide)return false;
+    const wchar_t drive[]={path[0],L':',L'\\',0};
+    if((path[0]!=lastFixed&&GetDriveTypeW(drive)!=DRIVE_FIXED)||GetTickCount64()>=deadline)return false;
+    lastFixed=path[0];
+   }
+   // A live selection can make the Shell recalculate details for every
+   // insertion. Temporarily clear only the selection under the redraw gate.
+   // The saved goal (or the unchanged rollback snapshot) restores it.
+   if(!before.selection.selected.empty()&&FAILED(Restore(fv_,list_,folder_,Selection{})))return false;
+   for(const auto& entry:prior){
+    if(GetTickCount64()>=deadline)return false;
+    // Do not pass a pointer into the rollback snapshot to the mutable COM API.
+    const auto& child=entry.second.original.child;
+    Pidl copy(ILCloneChild(reinterpret_cast<PCUITEMID_CHILD>(child.data())));
+    UINT index=UINT(-1);
+    if(!copy||old_->AddObject(reinterpret_cast<PUITEMID_CHILD>(copy.get()),&index)!=S_OK||
+       index==UINT(-1))return false;
+   }
+   // No index is trusted. Check all keys/identities, positions and selection
+   // on the same owner thread, including two stable observations before batch.
+   pump();
+   int count=0;
+   if(fv_->ItemCount(SVGIO_ALLVIEW,&count)!=S_OK||count<0||
+      size_t(count)!=goal.rows.size())return false;
+   auto stable=captureStable(GetTickCount64()+120,true);
+   if(!sameConfig(goal,stable)||stable.rows.size()!=goal.rows.size())return false;
+   batch(goal,{}, {},&stable);
+   // If anything changed on disk while the view was accepting rows, let
+   // Explorer re-enumerate instead of retaining an out-of-date shell item.
+   for(const auto& entry:prior){
+    LONGLONG now=0;
+    if(!fileIdentity(entry.second.item,&now)||now!=entry.second.changeAtHide)return false;
+   }
+   return sameLayout(goal,capture(true));
+  }catch(...){return false;}
+ }
  // Terminal cleanup is retryable. A failed rollback never marks the session
  // stopped while a callback can still filter; the lease timer retries the same
  // known-good full native layout under the same redraw guard.
@@ -207,14 +367,18 @@ class Engine {
   busy_=true;struct Guard{bool&b;~Guard(){b=false;}}busy{busy_};++commands;
   NativeSnapshot before;ManagedSet oldManaged;SelectionRetention oldRetention;bool haveBefore=false,mutationStarted=false;
   try{
-   before=captureStable();oldManaged=managed_;oldRetention=selectionRetention_;haveBefore=true;auto nextRetention=oldRetention;auto goal=before;const DWORD input=inputStamp();std::wstring snapTarget;
+   const bool closing=command==Command::Stop;
+   before=captureStable(0,closing);oldManaged=managed_;oldRetention=selectionRetention_;haveBefore=true;auto nextRetention=oldRetention;auto goal=before;const DWORD input=inputStamp();std::wstring snapTarget;
    ManagedSet additions;
    if(command==Command::HideBatch){
-    check(!items.empty()&&items.size()<=BatchMax,"BATCH_ITEM_LIMIT");std::set<std::wstring,OrdinalLess> nativeKeys;
+    check(!items.empty()&&items.size()<=before.rows.size(),"BATCH_SOURCE_COUNT");std::set<std::wstring,OrdinalLess> nativeKeys;
     // Complete preflight first: a bad final item must not partially hide earlier
     // items or repaint the desktop merely to roll back an unchanged model.
-    for(const auto&i:items){check(!i.key.empty(),"EMPTY_KEY");check(!managed_.count(i.key),"ALREADY_MANAGED");auto row=find(before,i);
-     check(nativeKeys.insert(row.key).second,"BATCH_DUPLICATE_NATIVE_ITEM");check(additions.emplace(i.key,Managed{i,row}).second,"BATCH_DUPLICATE_KEY");}
+    CanonicalLookup<const NativeRow*> visible(folder_);
+    if(items.size()>=visible.threshold)
+     for(const auto& x:before.rows)if(!visible.insert(x.second.child,&x.second))break;
+    for(const auto&i:items){check(!i.key.empty(),"EMPTY_KEY");check(!managed_.count(i.key),"ALREADY_MANAGED");LONGLONG change=0;const auto& row=find(before,i,&visible,&change);
+     check(nativeKeys.insert(row.key).second,"BATCH_DUPLICATE_NATIVE_ITEM");check(additions.emplace(i.key,Managed{i,row,change}).second,"BATCH_DUPLICATE_KEY");}
    }
    // The projected snapshot is private. No desktop changes or redraw until
    // every source identity and every destination cell have been validated.
@@ -223,6 +387,17 @@ class Engine {
     check(std::abs(std::int64_t(point.x))<=1000000&&std::abs(std::int64_t(point.y))<=1000000,"DROP_POINT_RANGE");
     revealed=planReveal(goal,managed_,items,visibleArea(point),point,reply.placements);
    }
+   // Prepare the optional index before pausing visual updates. It is only
+   // useful for sizable restores and drops. Small desktops keep the old path.
+   if(command==Command::HideBatch&&managed_.size()+additions.size()>=CanonicalLookup<std::wstring>::threshold){
+    auto index=std::make_unique<CanonicalLookup<std::wstring>>(folder_);
+    auto addKeys=[&](const ManagedSet& rows){
+     for(const auto& entry:rows)if(!index->insert(entry.second.item.child,entry.first))return false;
+     return true;
+    };
+    if(addKeys(managed_)&&addKeys(additions))lookup_=std::move(index);
+    else lookup_.reset();
+   }else if(command==Command::Stop||command==Command::RestoreAll||command==Command::Rollback)lookup_.reset();
    mutationStarted=true;setRedraw(false);
    if(command==Command::HideBatch){managed_.insert(additions.begin(),additions.end());attach();goal=project(before);
     nextRetention={};if(oldManaged.empty()&&!SelectionEqual(folder_,before.selection,goal.selection)){nextRetention.valid=true;nextRetention.full=before.selection;nextRetention.projected=goal.selection;}
@@ -231,7 +406,7 @@ class Engine {
     nextRetention={};
     for(const auto& member:items)managed_.erase(member.key);
    }
-   else if(command==Command::Hide){nextRetention.valid=false;check(!item.key.empty(),"EMPTY_KEY");check(!managed_.count(item.key),"ALREADY_MANAGED");auto row=find(before,item);managed_.emplace(item.key,Managed{item,row});attach();goal=project(before);}
+   else if(command==Command::Hide){nextRetention.valid=false;check(!item.key.empty(),"EMPTY_KEY");check(!managed_.count(item.key),"ALREADY_MANAGED");LONGLONG change=0;auto row=find(before,item,nullptr,&change);managed_.emplace(item.key,Managed{item,row,change});attach();goal=project(before);}
    else if(command==Command::RevealPlace){nextRetention.valid=false;check(std::int64_t(point.x)>=-1000000&&std::int64_t(point.x)<=1000000&&std::int64_t(point.y)>=-1000000&&std::int64_t(point.y)<=1000000,"DROP_POINT_RANGE");auto m=managed_.find(item.key);check(m!=managed_.end()&&fileIdentity(m->second.item),"NOT_MANAGED");auto row=m->second.original;snapTarget=row.key;goal.rows[row.key]=row;managed_.erase(m);goal=project(goal);goal.rows[row.key].point=freePoint(goal,row.key,point);}
    else if(command==Command::RestoreAll||command==Command::Stop){
     // A visible item may have been moved into a managed item's former cell.
@@ -257,9 +432,15 @@ class Engine {
    else if(command==Command::Rollback){check(undo_.token&&rollback==undo_.token&&inputStamp()==undo_.input,"UNDO_STALE");managed_=undo_.managed;goal=undo_.before;nextRetention=undo_.retention;reply.rolledBack=true;}
    else check(command==Command::Refresh,"COMMAND");
    if(managed_.empty())detach();else attach();
-   const auto priorCalls=filterCalls;refreshModel();auto observed=waitModel(goal,managed_.empty()?-1:priorCalls);check(sameConfig(goal,observed),"REFRESH_SETTINGS_CHANGED");
-   if(command==Command::RevealPlace)reply.nativeAccepted=goal.rows.at(snapTarget).point;
-   batch(goal,snapTarget,revealed);show(goal);
+   if(managed_.size()<CanonicalLookup<std::wstring>::threshold)lookup_.reset();
+   if(!closing||!refillForStop(oldManaged,before,goal)){
+    const auto priorCalls=filterCalls;refreshModel();
+    auto observed=waitModel(goal,managed_.empty()?-1:priorCalls,closing);
+    check(sameConfig(goal,observed),"REFRESH_SETTINGS_CHANGED");
+    if(command==Command::RevealPlace)reply.nativeAccepted=goal.rows.at(snapTarget).point;
+    batch(goal,snapTarget,revealed,closing?&observed:nullptr);
+   }
+   show(goal,closing);
    if(command==Command::RevealBatch){
     for(std::size_t i=0;i<revealed.size();++i)reply.placements[i].actual=goal.rows.at(revealed[i]).point;
     reply.nativeAccepted=reply.placements.front().accepted;
@@ -271,7 +452,7 @@ class Engine {
    selectionRetention_=std::move(nextRetention);
    if(command==Command::Stop)stopped=true;
    return reply;
-  }catch(const std::exception&error){lastError=error.what();
+  }catch(const std::exception&error){lookup_.reset();lastError=error.what();
    reply.placements.clear();reply.success=false;reply.token=0;reply.hr=E_FAIL;
    if(haveBefore&&!mutationStarted){reply.originalStateVerified=true;reply.othersUnchanged=true;reply.visibleCount=int(before.rows.size());return reply;}
    try{if(haveBefore){if(redraw_)setRedraw(false);managed_=oldManaged;selectionRetention_=oldRetention;if(managed_.empty())detach();else attach();refreshModel();waitModel(before);batch(before);show(before);reply.rolledBack=true;reply.originalStateVerified=true;reply.othersUnchanged=true;reply.visibleCount=int(before.rows.size());}}

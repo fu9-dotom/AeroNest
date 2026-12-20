@@ -1,5 +1,5 @@
  // The panel is independent of the Explorer journal. A shelf is a view of
- // one existing grid: never duplicate its rows, HWND, or shell ownership.
+ // one existing grid or file list: never duplicate rows, HWND or shell ownership.
  glass_widgets::Preferences widgets_;
  glass_widgets::Store widgetStore_;
  std::unique_ptr<glass_widgets::WeekPanel> weekPanel_;
@@ -8,6 +8,7 @@
  QPointer<QAction> weekCheck_;
  bool firstLayout_=false,seedMemo_=false,widgetsStarted_=false;
 
+ static bool supportsRail(const QString& kind){return kind==u"grid"||kind==u"files";}
  void initWidgets(){
   const auto file=glass_widgets::Store::pathFor(args_.config);
   if(!widgetStore_.load(args_.config,widgets_))return;
@@ -21,7 +22,7 @@
   // A pre-existing layout is never auto-converted. Discard orphaned view
   // choices in memory only, and write them with the next explicit change.
   for(auto it=widgets_.shelves.begin();it!=widgets_.shelves.end();)
-   if(catalog_.value(it.key())!=u"grid")it=widgets_.shelves.erase(it);else ++it;
+   if(!supportsRail(catalog_.value(it.key())))it=widgets_.shelves.erase(it);else ++it;
  }
  void arrangeInitialCards(HWND list){
   if(widgets_.shelves.isEmpty())return;
@@ -120,7 +121,7 @@
  }
  bool restoreCardView(PositionProbeCard& card,const native_layout::CardState& c,
                       const glass_widgets::Shelf& v){
-  if(!v.enabled||c.kind!=u"grid")
+  if(!v.enabled||!supportsRail(c.kind))
    return card.restoreView(false,{c.anchorDip,c.expandedSizeDip,c.collapsed,c.scrollOffset});
   const auto work=card.workAreaScreen();
   const double ratio=card.pixelsPerDip();
@@ -140,24 +141,41 @@
   }
   if(fields&PositionProbeCard::Fold)v.collapsed=g.collapsed;
   if(fields&PositionProbeCard::Scroll)v.scroll=g.scrollOffset;
-  // Save only released gestures. Failed writes leave the original grid intact.
+  // Keep the full-size list or grid geometry separate from the rail.
   writeWidgets(std::move(next));
  }
- bool toggleDock(const Id& key){
+ bool toggleDock(const Id& key,aero_dock::Placement placement=aero_dock::Placement::Toggle){
   if(!mutableNow()||!settleBeforeDialog())return false;
   const auto* c=record(key);const auto window=cards_.find(key);
-  if(!c||c->kind!=u"grid"||window==cards_.end())return false;
+  if(!c||!supportsRail(c->kind)||window==cards_.end()||groupFor(model_->layout(),c->id))return false;
   auto& card=*window->second;
   if(!card.readyToPersist()){dropNotice(QStringLiteral("请先结束拖动再切换布局。"));return false;}
   const bool old=card.isDock();const auto saved=card.persistentState();
-  auto next=widgets_;auto& v=next.shelves[c->id];v.enabled=!old;
-  suggestShelf(card,v);
+  auto next=widgets_;auto& v=next.shelves[c->id];
+  if(placement==aero_dock::Placement::Toggle){
+   v.enabled=!old;
+   suggestShelf(card,v);
+  }else{
+   // Picking the current edge never toggles the rail off. Only this card
+   // moves; keep its vertical position, size, scroll and folded state.
+   const auto work=card.workAreaScreen();
+   const auto ratio=card.pixelsPerDip();
+   if(!std::isfinite(ratio)||ratio<=0.||IsRectEmpty(&work))return false;
+   const double w=(work.right-work.left)/ratio,h=(work.bottom-work.top)/ratio;
+   const double height=aero_dock::availableHeight(h,v.height,v.placed);
+   const double y=v.placed?qBound(0.,v.anchor.y(),h-height):(h-height)/2.;
+   v.enabled=v.placed=true;
+   v.edge=placement==aero_dock::Placement::Left?-1:1;
+   v.anchor={aero_dock::edgeX(w,v.edge,0.),y};
+   v.height=height;
+  }
   if(!restoreCardView(card,*c,v)){dropNotice(QStringLiteral("切换视图失败，已保留当前布局。"));return false;}
   if(!writeWidgets(std::move(next))){
    if(!card.restoreView(old,saved))dropNotice(QStringLiteral("请重新打开以恢复已保存的布局。"));
    return false;
   }
   model_->invalidateEdits();
+  if(search_&&search_->isVisible())updateSearch();
   if(settings_&&settings_->isVisible())settings_->setCards(settingsChoices());
   return true;
  }

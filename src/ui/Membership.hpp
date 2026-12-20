@@ -12,7 +12,6 @@
 namespace card_membership {
 using desktop_position_protocol::Point;
 using desktop_position_protocol::Positions;
-constexpr auto MaxItems=desktop_position_protocol::MaxItems;
 constexpr auto MaxIdBytes=desktop_position_protocol::MaxIdBytes;
 constexpr auto Coord=desktop_position_protocol::CoordinateLimit;
 enum Card:int {Desk=-1,Grid=0,Files=1};
@@ -53,8 +52,7 @@ class Store {
  }
  static bool valid(const Snapshot& s) {
   std::set<std::string> members;
-  for(const auto& row:s.rows)for(const auto& id:row)if(!idOk(id)||!members.insert(id).second||members.size()>MaxItems)return false;
-  if(s.positions.size()>MaxItems)return false;
+  for(const auto& row:s.rows)for(const auto& id:row)if(!idOk(id)||!members.insert(id).second)return false;
   for(const auto& p:s.positions)if(!idOk(p.first)||!point(p.second))return false;
   return true;
  }
@@ -79,7 +77,7 @@ class Store {
 public:
  Store(std::uint64_t session,Snapshot w,std::set<std::string> inventory)
   :session_(session),state_(std::move(w)),live_(std::move(inventory)) {
-  if(!session_||!valid(state_)||live_.size()>MaxItems||!std::all_of(live_.begin(),live_.end(),idOk))
+  if(!session_||!valid(state_)||!std::all_of(live_.begin(),live_.end(),idOk))
    throw std::invalid_argument("invalid inventory, membership, placement or session");
  }
  Store(const Store&)=delete;Store& operator=(const Store&)=delete;

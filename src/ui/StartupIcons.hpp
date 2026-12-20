@@ -1,4 +1,5 @@
 #pragma once
+#include <QSet>
 #include "ShellGlyph.hpp"
 #include <QByteArray>
 #include <QCryptographicHash>
@@ -19,6 +20,11 @@
 
 namespace startup_icons {
 using Images = QHash<QByteArray,QImage>;
+// IDs are canonical case-folded desktop_item_policy::referenceKey values.
+// Never classify a virtual Shell item or a target executable by display name.
+inline bool isShortcut(const std::string& id) {
+    return id.size()>9&&id.compare(0,5,"file:")==0&&id.compare(id.size()-4,4,".lnk")==0;
+}
 constexpr int MaxCount=512, Edge=shell_glyph::CacheEdge;
 constexpr qint64 MaxBytes=12 + MaxCount*(36+4*Edge*Edge) + 32;
 
@@ -118,16 +124,24 @@ class Pass final:public QThread {
     }
     void load(Stats& stats) {
         Images old=readCache(path_),next;
+        // Cache the leading working set, not the whole collection. Uncached
+        // entries still receive their real icon through the same publish path.
+        QSet<QByteArray> workingSet;
+        for(const auto& job:jobs_){
+            if(workingSet.size()>=MaxCount)break;
+            if(!job.key.isEmpty())workingSet.insert(job.key);
+        }
         std::vector<const Job*> misses,refresh;
         const auto age=old.isEmpty()?0:QFileInfo(path_).lastModified().secsTo(QDateTime::currentDateTime());
+        const bool expired=age<0||age>=86400;
         for(const auto& j:jobs_){
             if(isInterruptionRequested())return;
             const auto hit=old.constFind(j.key);
             if(hit==old.cend()){misses.push_back(&j);continue;}
-            ++stats.hits;next.insert(j.key,hit.value());publish(j,hit.value());
+            ++stats.hits;if(workingSet.contains(j.key))next.insert(j.key,hit.value());publish(j,hit.value());
             // A shortcut target or file association may change without a write
             // to the desktop entry. Revalidate old pixels off the display path.
-            if(age<0||age>=86400)refresh.push_back(&j);
+            if(expired||isShortcut(j.id))refresh.push_back(&j);
         }
         if(misses.empty()&&refresh.empty()&&old.size()==next.size())return;
         misses.insert(misses.end(),refresh.cbegin(),refresh.cend());
@@ -140,18 +154,23 @@ class Pass final:public QThread {
                 if(isInterruptionRequested())return;
                 QImage image;
                 try{
-                    if(!j->absolutePidl.isEmpty())
-                        image=shell_glyph::extract(reinterpret_cast<PCIDLIST_ABSOLUTE>(j->absolutePidl.constData()),dpi_,&indices);
+                    if(!j->absolutePidl.isEmpty()){
+                        const auto absolute=reinterpret_cast<PCIDLIST_ABSOLUTE>(j->absolutePidl.constData());
+                        // Immediate hits were published above. Check external
+                        // ICOs only after processing the visible cache misses.
+                        if(!expired&&old.contains(j->key)&&!shell_glyph::hasStandaloneIcon(absolute))continue;
+                        image=shell_glyph::extract(absolute,dpi_,&indices);
+                    }
                 }catch(...){image=QImage();}
                 if(isInterruptionRequested())return;
                 if(image.isNull()){if(!next.contains(j->key))++stats.unavailable;continue;}
                 ++stats.decoded;
                 if(!next.contains(j->key)||next.value(j->key)!=image)publish(*j,image);
-                if(!j->key.isEmpty())next.insert(j->key,image);
+                if(workingSet.contains(j->key))next.insert(j->key,image);
             }
         }
         if(!path_.isEmpty()&&!isInterruptionRequested()&&(!next.isEmpty()||!old.isEmpty())&&
-           (!refresh.empty()||old!=next))stats.saved=writeCache(path_,next);
+           (expired||old!=next))stats.saved=writeCache(path_,next);
     }
     void run() override {
         QElapsedTimer timer;timer.start();Stats stats;

@@ -10,11 +10,12 @@
 #include <array>
 #include <type_traits>
 namespace native_v3 {
-constexpr ULONG Version=5,Wire=0xCADA5945;
-constexpr ULONGLONG Magic=0x434152444E415435ULL;
+constexpr ULONG Version=6,Wire=0xCADA5946;
+constexpr ULONGLONG Magic=0x434152444E415436ULL;
 constexpr UINT CommandMessage=WM_APP+0x603,RefreshMessage=WM_APP+0x604,NotificationMessage=WM_APP+0x605;
+// BatchMax is the size of one transport frame, not the capacity of a card or drop.
 constexpr size_t PidlMax=8192,TextMax=32768,BatchMax=512,BatchBytesMax=1024*1024;
-enum class Command:LONG {Ping=1,Hide=2,RevealPlace=3,RestoreAll=4,Refresh=5,Stop=6,Rollback=7,HideBatch=8,RevealBatch=9};
+enum class Command:LONG {Ping=1,Hide=2,RevealPlace=3,RestoreAll=4,Refresh=5,Stop=6,Rollback=7,HideBatch=8,RevealBatch=9,PlacementPage=10};
 struct Item {std::wstring key,path;std::vector<BYTE>child;bool hasFileId=false;ULONGLONG volume=0;std::array<BYTE,16> fileId{};};
 struct Identity {std::uint64_t window=0,processCreation=0,generation=0;};
 // One result per request item, in the original order, bound to one serial.
@@ -29,7 +30,7 @@ struct Request {
  LONG command;LONG serial;ULONGLONG rollbackToken;POINT point;
  ULONG childBytes;BYTE child[PidlMax];wchar_t key[TextMax],path[TextMax];
  ULONG hasFileId;ULONGLONG volume;BYTE fileId[16];
- ULONG batchBytes,batchCount;BYTE batch[BatchBytesMax];
+ ULONG batchOffset,batchTotal,batchBytes,batchCount;BYTE batch[BatchBytesMax];
 };
 struct Result {
  LONG serial;HRESULT hr;LONG success,targetHidden,othersUnchanged,rolledBack,originalStateVerified,visibleCount;

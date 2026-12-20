@@ -34,6 +34,7 @@ static bool over(POINT p,HWND w){const HWND hit=WindowFromPoint(p);return hit==w
 #include "AppearanceDialog.hpp"
 #include "AppearanceStore.hpp"
 #include "TrayUi.hpp"
+#include "ExitFeedback.hpp"
 #include "SearchDialog.hpp"
 #include "ItemOrdering.hpp"
 #include <QStyle>
@@ -80,6 +81,9 @@ class App final:public QObject {
  Inventory inventory_;Joint loaded_;std::unique_ptr<Model>model_;
  using Registry=std::map<Id,std::unique_ptr<PositionProbeCard>>;
  std::unique_ptr<productivity::TrayUi> tray_;
+ productivity::ExitFeedback exitUi_;
+ bool exitRetryUsed_=false,exitNeedsRetry_=false,terminalPending_=false;
+ qint64 quickReceiptUntil_=0;
  std::unique_ptr<productivity::SettingsDialog> settings_;
  std::unique_ptr<productivity::SearchDialog> search_;
  std::unique_ptr<productivity::StartupPreference> startupPref_;
@@ -113,6 +117,7 @@ class App final:public QObject {
  void traceEdit(QString step){if(editTrace_.size()>=24)editTrace_.removeFirst();auto h=editDialog_?reinterpret_cast<HWND>(editDialog_->winId()):nullptr;RECT r{};if(h)GetWindowRect(h,&r);editTrace_.append(QJsonObject{{"step",step},{"ms",clock_.elapsed()},{"mutable",mutableNow()},{"visible",editDialog_&&editDialog_->isVisible()},{"panel",QString::number(quintptr(h))},{"bounds",rect(r)}});}
  #include "MemoApp.inc"
  #include "WidgetApp.inc"
+ #include "TabApp.inc"
  template<class F>void work(F f){QMetaObject::invokeMethod(worker_,std::move(f),Qt::QueuedConnection);}
  template<class F>void gui(F f){QMetaObject::invokeMethod(this,std::move(f),Qt::QueuedConnection);}
  static std::set<std::string>ids(const Inventory&i){std::set<std::string>s;for(auto&v:i.entries)s.insert(v.first);return s;}
@@ -136,7 +141,7 @@ class App final:public QObject {
    if(pos->second->isDock()){
     recordShelf(c->id,*pos->second,it->second);it=pendingGeometry_.erase(it);continue;
    }
-   auto updated=*c;auto g=pos->second->persistentState();auto fields=it->second;
+   auto updated=frameFor(model_->layout(),*c);auto g=pos->second->persistentState();auto fields=it->second;
    if(fields&PositionProbeCard::Anchor)updated.anchorDip=g.anchorDip;
    if(fields&PositionProbeCard::Size)updated.expandedSizeDip=g.expandedSizeDip;
    if(fields&PositionProbeCard::Fold)updated.collapsed=g.collapsed;
@@ -175,7 +180,9 @@ class App final:public QObject {
  QVector<productivity::CardChoice> choices()const{
   QVector<productivity::CardChoice> out;
   for(const auto& c:model_->layout().cards){
-   const QString type=c.kind==u"grid"?(widgets_.shelves.value(c.id).enabled?QStringLiteral("侧边栏"):QStringLiteral("快捷方式")):QStringLiteral("文件");
+   const bool rail=shelfFor(model_->layout(),c.id).enabled;
+   const QString type=c.kind==u"grid"?(rail?QStringLiteral("侧边栏"):QStringLiteral("快捷方式"))
+                                    :(rail?QStringLiteral("文件侧边栏"):QStringLiteral("文件"));
    out.push_back({c.id,QStringLiteral("%1 · %2 #%3").arg(c.name.isEmpty()?QStringLiteral("未命名"):c.name,type,QString::number(out.size()+1))});
   }return out;
  }
@@ -200,6 +207,7 @@ class App final:public QObject {
    return status==async_shell::RequestStatus::Queued||status==async_shell::RequestStatus::Duplicate||fail(QStringLiteral("未能提交打开请求，请稍后重试。"));
   }
   if(appearanceDialog_)appearanceDialog_->close();if(editDialog_)editDialog_->close();
+  if(!focusPage(*owner,error))return false;
   if(!cards_.at(*owner)->locateReference(e->second.reference))return fail(QStringLiteral("请在卡片操作结束后重试。"));
   locatedId_=key;telemetry();return true;
  }
@@ -231,7 +239,7 @@ class App final:public QObject {
   if(weekPanel_&&weekPanel_->isVisible())weekPanel_->setCollapsed(collapsed);
   if(memoReady())for(auto&[id,w]:memoCards_)w->setCollapsed(collapsed);
   if(!productivityReady()||!deleteWindowsReady())return;
-  for(auto& [key,card]:cards_)card->setCollapsed(collapsed);
+  for(auto& [key,card]:cards_)if(!card->tabHidden())card->setCollapsed(collapsed);
  }
  productivity::LaunchSpec launchSpec()const{
   auto abs=[](QString p){return QDir::toNativeSeparators(QFileInfo(p).absoluteFilePath());};
@@ -284,7 +292,7 @@ class App final:public QObject {
    paint.drawRoundedRect(QRectF(10,6,44,52),8,8);
    paint.drawLine(20,24,44,24);paint.drawLine(20,34,39,34);paint.end();return image;
   }();
-  for(auto& [i,card]:cards_){card->beginPresentationUpdate();if(const auto* state=record(i))card->setPinned(state->pinned);QStringList rows;for(const auto&key:model_->state().rows.at(i)){
+  for(auto& [i,card]:cards_){card->beginPresentationUpdate();if(const auto* state=record(i))card->setPinned(frameFor(model_->layout(),*state).pinned);QStringList rows;for(const auto&key:model_->state().rows.at(i)){
     auto e=inventory_.entries.find(key);QString reference,title;QImage icon;
     if(e!=inventory_.entries.end()){reference=e->second.reference;title=e->second.title;icon=e->second.icon;}
     else{const QString k=QString::fromStdString(key);reference=k.mid(k.startsWith(u"file:")?5:6);title=QFileInfo(reference).fileName()+QStringLiteral("（暂不可用）");}
@@ -294,7 +302,7 @@ class App final:public QObject {
   if(search_&&search_->isVisible())updateSearch();telemetry();
  }
  bool canEnter(const QString&reference,const Id& card)const{
-  const auto*e=entry(reference);if(!mutableNow()||!e||model_->owner(id(reference))==card)return false;
+  const auto*e=entry(reference);if(!mutableNow()||!e||!cards_.count(card)||cards_.at(card)->tabHidden()||model_->owner(id(reference))==card)return false;
   // Both cards retain their intended display, but neither rejects common/public
   // desktop shortcuts. The canonical ID is always the source reference itself.
   return e->visible||model_->owner(id(reference)).has_value();
@@ -314,8 +322,8 @@ class App final:public QObject {
   return first==inventory_.entries.end()||first->first.compare(0,5,"file:")!=0;
  }
  bool batchDrop(const QStringList& paths,const Id& card,bool commit,bool allowRefresh=true){
-  if(deletion_||refreshDrop_||!modelReady(allowRefresh)||!cards_.count(card)||
-     paths.isEmpty()||paths.size()>native_v3::BatchMax)return false;
+  if(deletion_||refreshDrop_||!modelReady(allowRefresh)||!cards_.count(card)||cards_.at(card)->tabHidden()||
+     paths.isEmpty())return false;
   bool needRefresh=refreshing_;
   std::set<std::string> seen;std::vector<std::string> keys;keys.reserve(paths.size());
   for(const auto& path:paths){
@@ -356,7 +364,7 @@ class App final:public QObject {
   auto action=model_->beginEnter(id(reference),card,&error);
   if(!action){
    if(!error.isEmpty()){
-    auto* msg=new QMessageBox(QMessageBox::Information,QStringLiteral("卡片已满"),error,QMessageBox::Ok);
+    auto* msg=new QMessageBox(QMessageBox::Information,QStringLiteral("添加项目"),error,QMessageBox::Ok);
     msg->setAttribute(Qt::WA_DeleteOnClose);msg->show();
    }
    return false;
@@ -372,8 +380,7 @@ class App final:public QObject {
   point.x-=LONG(inventory_.iconSize/2);point.y-=LONG(inventory_.iconSize/2);return true;
  }
  PositionProbeCard::DropCommit bindGroupDrop(const QStringList& refs,const Id& source,POINT screen,HWND hit){
-  if(deletion_||refreshDrop_||!modelReady(true)||!cards_.count(source)||refs.size()<2||
-     refs.size()>native_v3::BatchMax)return {};
+  if(deletion_||refreshDrop_||!modelReady(true)||!cards_.count(source)||refs.size()<2)return {};
   const auto view=inventory_.identity;const auto list=reinterpret_cast<HWND>(view.window);
   const auto sourceWindow=cards_.at(source)->hwnd();const auto revision=model_->state().revision;
   POINT native=screen;
@@ -460,8 +467,8 @@ class App final:public QObject {
     if(done==Completion::Committed){
      if(!action.batch.empty()){
       const bool leaving=action.kind==ActionKind::Leave;
-      work([this,keys=action.batch,points=leaving?r.receipt.placements:std::vector<native_v3::PlacedPoint>{}]{
-       worker_->publishBatch(keys,points);
+      work([this,keys=action.batch,serial=action.serial,points=leaving?r.receipt.placements:std::vector<native_v3::PlacedPoint>{}]{
+       worker_->publishBatch(keys,points,serial);
       });
       for(std::size_t i=0;i<action.batch.size();++i){
        const auto& key=action.batch[i];auto& e=inventory_.entries.at(key);e.visible=leaving;
@@ -470,18 +477,24 @@ class App final:public QObject {
         inventory_.visible.insert(key);pendingDropPixels_.erase(key);
        }else{
         inventory_.visible.erase(key);
+        beginDropIcon(e,key,action.serial);
         if(e.icon.isNull())pendingDropPixels_.insert(key);
        }
       }
-      if(!leaving&&!dropPixelsBusy_)fetchDropIcons(true);
      }else{
       auto e=inventory_.entries.find(action.id);
       if(e!=inventory_.entries.end()){
        e->second.visible=action.kind==ActionKind::Leave;
-       if(e->second.visible){e->second.position=r.receipt.actual;inventory_.visible.insert(action.id);}
-       else inventory_.visible.erase(action.id);
+       if(e->second.visible){
+        e->second.position=r.receipt.actual;inventory_.visible.insert(action.id);
+        pendingDropPixels_.erase(action.id);
+       }else{
+        inventory_.visible.erase(action.id);
+        if(startup_icons::isShortcut(action.id)&&e->second.icon.isNull())pendingDropPixels_.insert(action.id);
+       }
       }
      }
+     if(action.kind==ActionKind::Enter&&!dropPixelsBusy_&&!pendingDropPixels_.empty())fetchDropIcons(true);
      status_=QStringLiteral("ready");
     }
     else if(done==Completion::Blocked){status_=QStringLiteral("uncertain-native-state");error_=QStringLiteral("Native acknowledgement is uncertain; membership is retained and further mutations are stopped");operationFailed_=true;reconcileTimer_.start();}
@@ -507,7 +520,7 @@ class App final:public QObject {
  }
  bool hasOtherLiveCard(const Id& key)const{
   return std::any_of(cards_.begin(),cards_.end(),[&](const auto& c){
-   return c.first!=key&&IsWindow(c.second->hwnd())&&IsWindowVisible(c.second->hwnd());
+   return c.first!=key&&IsWindow(c.second->hwnd())&&(IsWindowVisible(c.second->hwnd())||c.second->tabHidden());
   });
  }
  void deleteNotice(QString message){
@@ -541,7 +554,7 @@ class App final:public QObject {
    stopDeletion(QStringLiteral("桌面项目暂不可用，请刷新后重试。"));return;
   }
   const auto key=run.key;const auto qkey=QString::fromStdString(key);QString detail;
-  if(!model_->removeEmptyCard(key,model_->editContext(),&detail)){
+  if(!deletePage(key,&detail)){
    stopDeletion(QStringLiteral("空卡片未能保存，请重试。")+detail);return;
   }
   // Stop exposing this card before destroying its HWND / revoking its OLE target.
@@ -558,12 +571,15 @@ class App final:public QObject {
   if(!deleteWindowsReady()){deleteNotice(QStringLiteral("请结束当前操作后重试。"));return;}
   const auto hwnd=cards_.at(key)->hwnd();const auto name=record(key)->name;
   const auto count=model_->state().rows.at(key).size();
-  deleteDialog_=std::make_unique<QMessageBox>(QMessageBox::Question,QStringLiteral("删除卡片"),
-   QStringLiteral("删除卡片「%1」？将恢复 %2 项到原生桌面，不移动或删除原文件。").arg(name,QString::number(count)),
+  const bool grouped=groupFor(model_->layout(),QString::fromStdString(key))!=nullptr;
+  const auto prompt=grouped?QStringLiteral("只删除当前页「%1」？将恢复 %2 项到桌面，其他标签页和原文件保留。"):
+                            QStringLiteral("删除卡片「%1」？将恢复 %2 项到原生桌面，不移动或删除原文件。");
+  deleteDialog_=std::make_unique<QMessageBox>(QMessageBox::Question,grouped?QStringLiteral("删除当前页"):QStringLiteral("删除卡片"),
+   prompt.arg(name,QString::number(count)),
    QMessageBox::Yes|QMessageBox::Cancel);
   auto* box=deleteDialog_.get();box->setOption(QMessageBox::Option::DontUseNativeDialog);box->setTextFormat(Qt::PlainText);box->setDefaultButton(QMessageBox::Cancel);
   box->setEscapeButton(QMessageBox::Cancel);box->setWindowModality(Qt::ApplicationModal);
-  box->button(QMessageBox::Yes)->setText(QStringLiteral("删除卡片"));box->button(QMessageBox::Cancel)->setText(QStringLiteral("取消"));
+  box->button(QMessageBox::Yes)->setText(grouped?QStringLiteral("删除当前页"):QStringLiteral("删除卡片"));box->button(QMessageBox::Cancel)->setText(QStringLiteral("取消"));
   deletion_=DeleteRun{key,hwnd,model_->editContext()};
   connect(box,&QDialog::finished,this,[this,box](int result){
    // Release the dialog and possibly the card only on the App queue, never
@@ -598,7 +614,9 @@ class App final:public QObject {
   card->setSortRequestHandler([this,key](bool type){sortCard(key,type);});
   card->setSearchRequestHandler([this]{showSearch();});
   card->setSettingsRequestHandler([this]{showSettings();});
-  if(o.grid)card->setDockRequestHandler([this,key]{toggleDock(key);});
+  card->setDockRequestHandler([this,key](aero_dock::Placement p){toggleDock(key,p);});
+  card->setTabHandlers([this,key](TabAction action,const QString& target){tabAction(key,action,target);},
+                       [this,key]{return mergeChoices(key);});
   card->setPinned(state.pinned);
   card->setPinRequestHandler([this,key](bool value){
    if(!mutableNow()||!cards_.count(key))return false;
@@ -624,20 +642,27 @@ class App final:public QObject {
   Registry staged;
   for(const auto& c:model_->layout().cards)staged.emplace(c.id.toStdString(),prepareCard(c,appearances_.value(c.id)));
   cards_.swap(staged);
+  for(const auto& c:model_->layout().cards)if(!pageVisible(model_->layout(),c.id)){
+   if(!cards_.at(c.id.toStdString())->parkTab())throw std::runtime_error("Invalid dormant page");
+  }
  }
  void presentationError(const QString& problem){
   error_=problem;telemetry();
   auto* msg=new QMessageBox(QMessageBox::Warning,QStringLiteral("卡片已保存"),problem,QMessageBox::Ok);
   msg->setAttribute(Qt::WA_DeleteOnClose);msg->show();
  }
- bool submitEdit(const Id& source,CardEditDialog::Mode mode,const QString& kind,const QString& raw,EditContext expected,QString* error){
+ bool submitEdit(const Id& source,CardEditDialog::Mode mode,const QString& kind,const QString& raw,EditContext expected,QString* error,bool asPage=false){
   if(!editReady(expected)){*error=QStringLiteral("卡片状态已改变，请重新打开。");return false;}
   const auto* src=record(source);if(!src||!cards_.count(source))return false;
   if(mode==CardEditDialog::Mode::Rename){
    if(!model_->renameCard(source,raw,expected,error))return false;
-   try{cards_.at(source)->setTitle(record(source)->name);}
+   try{
+    const auto* renamed=record(source);
+    auto& card=*cards_.at(source);card.setTitle(renamed->name);
+    if(groupFor(model_->layout(),renamed->id))card.setTabStrip(tabsFor(model_->layout(),renamed->id),true);
+   }
    catch(...){presentationError(QStringLiteral("名称已保存，窗口未能更新；重新打开应用即可恢复。"));}
-   if(search_&&search_->isVisible())updateSearch();telemetry();return true;
+   updatePageControls();return true;
   }
   if(model_->layout().cards.size()>=card_identity::MaxCards){*error=QStringLiteral("最多可创建 32 张卡片。");return false;}
   native_layout::CardState desired;
@@ -656,6 +681,22 @@ class App final:public QObject {
    *error=QStringLiteral("新卡片窗口准备失败。");return false;
   }
   const auto actual=prepared->persistentState();desired.anchorDip=actual.anchorDip;desired.expandedSizeDip=actual.expandedSizeDip;
+  if(asPage){
+   const auto here=QString::fromStdString(source);
+   auto next=model_->layout();next.cards.append(desired);
+   const auto position=initialTabPosition(next,here);
+   if(!editReady(expected)||!card_tabs::join(next,here,desired.id,position)||
+       !card_tabs::activate(next,here,desired.id)||!prepared->parkTab()){
+    *error=QStringLiteral("标签页暂不可用，请重试。");return false;
+   }
+   auto affected=card_tabs::pagesOf(next,desired.id);
+   cards_.emplace(key,std::move(prepared));
+   if(!applyPages(next,affected,[&]{return model_->createCard(desired,expected,error,here,position);},error)){
+    cards_.erase(key);return false;
+   }
+   appearances_.swap(nextStyles);catalog_.swap(nextCatalog);
+   updatePageControls();return true;
+  }
   staged.emplace(key,std::move(prepared));
   if(!editReady(expected)||!model_->createCard(desired,expected,error))return false;
   cards_.merge(staged);appearances_.swap(nextStyles);catalog_.swap(nextCatalog);
@@ -747,12 +788,14 @@ class App final:public QObject {
   // lists. This ordering affects pixel work only, never the desktop batch.
   std::set<std::string> leading;
   for(const auto& c:loaded_.layout.cards){
-   if(c.collapsed&&c.kind==u"files")continue;
+   if(!pageVisible(loaded_.layout,c.id))continue;
+   const auto frame=frameFor(loaded_.layout,c);
+   const auto shelf=shelfFor(loaded_.layout,c.id);
+   if(!shelf.enabled&&frame.collapsed&&(c.kind==u"files"||groupFor(loaded_.layout,c.id)))continue;
    const auto& row=loaded_.membership.rows.at(c.id.toStdString());
    if(row.empty())continue;
-   const auto shelf=widgets_.shelves.value(c.id);
    const auto first=std::min(size_t(std::max(0,shelf.enabled?shelf.scroll:c.scrollOffset)),row.size()-1);
-   const auto end=std::min(row.size(),first+size_t((shelf.enabled?shelf.collapsed:c.collapsed)?4:shelf.enabled?9:8));
+   const auto end=std::min(row.size(),first+size_t((shelf.enabled?shelf.collapsed:frame.collapsed)?4:shelf.enabled?9:8));
    for(auto i=first;i<end;++i)leading.insert(row[i]);
   }
   work([this,cache,leading=std::move(leading)]{worker_->hydrate(hydrate_,cache,[this](HydrationResult h){gui([this,h=std::move(h)]()mutable{
@@ -771,8 +814,9 @@ class App final:public QObject {
    int presentations=0;
    QJsonArray presentationSteps;
    for(const auto& c:model_->layout().cards){const auto i=c.id.toStdString();
+    if(!pageVisible(model_->layout(),c.id))continue;
     bool shown=false;QString detail;QJsonObject step{{"id",c.id},{"ms",clock_.elapsed()}};
-    try{auto& prepared=*cards_.at(i);step["before"]=prepared.presentationDiagnostic();const bool restored=restoreCardView(prepared,c,widgets_.shelves.value(c.id));step["restore"]=restored;step["afterRestore"]=prepared.presentationDiagnostic();shown=restored&&prepared.presentPrepared(&detail);step["presentDetail"]=detail;}catch(const std::exception&e){step["exception"]=QString::fromUtf8(e.what());step["presentDetail"]=detail;}catch(...){step["exception"]="unknown";}
+    try{auto& prepared=*cards_.at(i);step["before"]=prepared.presentationDiagnostic();const bool restored=restorePage(prepared,model_->layout(),c);step["restore"]=restored;step["afterRestore"]=prepared.presentationDiagnostic();shown=restored&&prepared.presentPrepared(&detail);step["presentDetail"]=detail;}catch(const std::exception&e){step["exception"]=QString::fromUtf8(e.what());step["presentDetail"]=detail;}catch(...){step["exception"]="unknown";}
     step["shown"]=shown;presentationSteps.append(step);startup_["nativePresentationSteps"]=presentationSteps;
     if(!shown){
      status_=QStringLiteral("presentation-failed");error_=QStringLiteral("Prepared card layout could not be shown: ")+detail;operationFailed_=true;requestClose();return;
@@ -808,7 +852,7 @@ class App final:public QObject {
   if(refreshDrop_)gui([this,read=std::move(read)]()mutable{work(std::move(read));});
   else work(std::move(read));
  }
- void idle(){telemetry();if(closeRequested_&&!restoring_&&model_&&!model_->busy()&&!hydrating_&&!refreshing_){
+ void idle(){telemetry();if(closeRequested_&&!exitNeedsRetry_&&!restoring_&&model_&&!model_->busy()&&!hydrating_&&!refreshing_){
    if(memo_&&!memoFlushedForNativeClose_)return;
    if(model_->blocked()&&!reconciled_){status_=QStringLiteral("close-await-native-reconciliation");error_=QStringLiteral("An earlier command is uncertain; no RestoreAll or Stop is dispatched over its request");resumeMemoAfterNativeCloseFailure();writeResult(false);telemetry();return;}
    captureGeometry();
@@ -823,12 +867,16 @@ class App final:public QObject {
    restore();
   }}
  void requestClose(){
-  if(allowDestroy_||stopping_)return;
+  if(allowDestroy_||stopping_||restoring_||memoClosing_)return;
+  exitUi_.begin(tray_.get());
   if(memo_){prepareMemoClose();return;}
   beginNativeClose();
  }
  void beginNativeClose(){
-  if(allowDestroy_||stopping_)return;if(closeRequested_){if(!restoring_){restoreBusyDeadline_=0;idle();}else telemetry();return;}
+  if(allowDestroy_||stopping_)return;
+  exitUi_.begin(tray_.get());
+  exitNeedsRetry_=false;exitRetryUsed_=false;
+  if(closeRequested_){if(!restoring_){restoreBusyDeadline_=0;idle();}else telemetry();return;}
   if(search_)search_->hide();if(settings_)settings_->hide();closeWeekEditors();
   if(deleteDialog_)deleteDialog_->reject();if(deletion_&&!deletion_->serial)deletion_.reset();
   if(editDialog_)editDialog_->close();if(appearanceDialog_)appearanceDialog_->close();
@@ -836,27 +884,68 @@ class App final:public QObject {
  }
  void finishClose(){
   if(memo_&&!memoFlushedForNativeClose_){prepareMemoClose([this]{finishClose();});return;}
+  exitUi_.finishing();
   releaseWidgets();memoInbox_.reset();
   memoMinute_.stop();memoSystemEvents_.reset();if(memoScheduler_)memoScheduler_->stop();memoScheduler_.reset();memoTaskDialog_.reset();memoAppearanceDialog_.reset();memoCards_.clear();memo_.reset();
   if(appearanceDialog_){appearanceDialog_->close();appearanceDialog_.reset();}
   restoreVerified_=true;allowDestroy_=true;status_=QStringLiteral("restored");telemetry();
-  closingCards_=cardDiagnostics();for(auto& [id,c]:cards_)c->completeClose();
-  stopping_=true;work([this]{worker_->stop([this]{gui([this]{writeResult(!operationFailed_);thread_.quit();app_.quit();});});});
+  if(!args_.ready.isEmpty()||!args_.result.isEmpty())closingCards_=cardDiagnostics();
+  for(auto& [id,c]:cards_)c->completeClose();
+  stopping_=true;work([this]{worker_->stop([this]{gui([this]{exitUi_.end();writeResult(!operationFailed_);thread_.quit();app_.quit();});});});
+ }
+ void exitUnconfirmed(){
+  restoring_=false;terminalPending_=false;exitNeedsRetry_=true;
+  status_=QStringLiteral("close-restore-unconfirmed");
+  // This attempt is not final: the user may retry. Preserve any unrelated
+  // failure, but do not report a successful retry as a failed shutdown.
+  const auto priorError=error_;
+  if(!operationFailed_)error_=QStringLiteral("Desktop restore not confirmed; cards and saved membership retained");
+  resumeMemoAfterNativeCloseFailure();writeResult(false);telemetry();
+  error_=priorError;
+  exitUi_.retryPrompt([this]{requestClose();});
+ }
+ void finishRestoreAttempt(const Result& r){
+  const auto& ack=r.receipt;
+  if(!identityEqual(inventory_.identity,r.identity)){exitUnconfirmed();return;}
+  if(!ack.complete){
+   // A timeout is NOT a cancellation. Never send another request over the
+   // pending one, even if the user clicks Exit again.
+   if(ack.hr==E_HANDLE){exitUnconfirmed();return;}
+   terminalPending_=true;status_=QStringLiteral("closing-waiting-receipt");
+   // A delayed Stop has already spent its synchronous wait budget. Check
+   // only the original receipt more promptly, then resume the idle cadence.
+   quickReceiptUntil_=clock_.elapsed()+1200;
+   exitUi_.waiting();
+   reconcileTimer_.start(r.milliseconds>=250?80:300);
+   telemetry();return;
+  }
+  if(ack.success&&ack.othersUnchanged){finishClose();return;}
+  const bool busy=!ack.success&&ack.hr==E_PENDING;
+  // A settled failure with an explicitly verified original state can
+  // be retried once. Unknown outcomes and identity mismatches cannot.
+  const bool reverted=!exitRetryUsed_&&!ack.success&&ack.hr==E_FAIL&&
+                       ack.originalStateVerified&&ack.othersUnchanged;
+  // A long failed restore already used the grace period. Do not pay for
+  // another full refresh automatically if the view is still incomplete.
+  const auto remaining=restoreBusyDeadline_-clock_.elapsed();
+  if((busy&&remaining>0)||(reverted&&remaining>2500)){
+   if(reverted)exitRetryUsed_=true;
+   status_=QStringLiteral("closing-await-native-busy");telemetry();
+   QTimer::singleShot(busy?100:180,this,[this]{
+    if(!stopping_&&!allowDestroy_&&restoring_&&!terminalPending_)restore();
+   });
+   return;
+  }
+  exitUnconfirmed();
  }
  void restore(){
+  exitUi_.restoring();
   if(!restoreBusyDeadline_)restoreBusyDeadline_=clock_.elapsed()+5000;
-  restoring_=true;work([this]{worker_->command(native_v3::Command::RestoreAll,[this](Result r){gui([this,r]{
+  // Stop restores all rows and checks the complete layout before releasing
+  // the session. A separate RestoreAll followed by Stop re-read every icon.
+  restoring_=true;work([this]{worker_->command(native_v3::Command::Stop,[this](Result r){gui([this,r]{
    event(QStringLiteral("restore-all"),r);
-   // A complete E_PENDING is a settled busy acknowledgement: the engine rejected
-   // this command before mutation, and the client's request slot is free. It is
-   // not an unknown timed-out command. Let the external F5 transaction finish.
-   if(identityEqual(inventory_.identity,r.identity)&&r.receipt.complete&&!r.receipt.success&&r.receipt.hr==E_PENDING&&clock_.elapsed()<restoreBusyDeadline_){
-    status_=QStringLiteral("closing-await-native-busy");telemetry();QTimer::singleShot(100,this,[this]{if(!stopping_&&!allowDestroy_)restore();});return;
-   }
-   if(!identityEqual(inventory_.identity,r.identity)||!r.receipt.complete||!r.receipt.success||!r.receipt.othersUnchanged){
-    status_=QStringLiteral("close-restore-unconfirmed");error_=QStringLiteral("RestoreAll has no verified acknowledgement; window and saved membership retained");operationFailed_=true;if(!r.receipt.complete)reconcileTimer_.start();else restoring_=false;resumeMemoAfterNativeCloseFailure();writeResult(false);telemetry();return;
-   }
-   finishClose();
+   finishRestoreAttempt(r);
   });});});
  }
  QJsonArray cardDiagnostics()const{
@@ -871,6 +960,7 @@ class App final:public QObject {
     effectiveStyle=QJsonObject{{"transparency",style.transparency},{"color",style.color.name(QColor::HexRgb).toUpper()},{"fileFontSize",style.fileFontSize}};
    }
    result.append(QJsonObject{{"effectiveStyle",effectiveStyle},{"index",int(result.size())},{"id",c.id},{"kind",c.kind},{"name",c.name},{"pinned",card?card->isPinned():c.pinned},
+    {"activePage",pageVisible(model_->layout(),c.id)},{"tabs",QJsonArray::fromStringList(card_tabs::pagesOf(model_->layout(),c.id))},
     {"hwnd",QString::number(card?quintptr(card->hwnd()):0)},{"guard",card?card->presentationDiagnostic():QString{}},{"boundsScreen",rect(card?card->screenBounds():RECT{})},{"rows",rows}});
   }return result;
  }
@@ -884,9 +974,9 @@ class App final:public QObject {
    {"workAreaScreen",rect(inventory_.workArea)},{"listClientOriginScreen",point(inventory_.origin)},{"dpi",int(inventory_.dpi)},{"rawIconSize",int(inventory_.iconSize)},{"spacing",point(inventory_.spacing)},{"folderFlags",int(inventory_.folderFlags)},{"visible",visible}};
   jsonSave(args_.ready,{{"version",1},{"memo",memoDiagnostics()},{"editTrace",editTrace_},{"productivity",productivityDiagnostics()},{"pid",int(GetCurrentProcessId())},{"status",status_},{"error",error_},{"native",native},{"cards",cards},{"startup",startup_},{"busy",model_&&model_->busy()},{"blocked",model_&&model_->blocked()},{"closing",closeRequested_},{"restoreVerified",restoreVerified_},{"operationCount",QString::number(operationCount_)},{"operations",operations_},{"uptimeMs",clock_.elapsed()},{"maxGuiPulseGapMs",maxPulseGap_},{"config",args_.config}});
  }
- void writeResult(bool success){jsonSave(args_.result,{{"version",1},{"success",success&&restoreVerified_},{"error",error_},{"restoreVerified",restoreVerified_},{"startup",startup_},{"cards",cardDiagnostics()},{"route",QStringLiteral("native OLE card target + asynchronous native IPC")},{"operations",operations_},{"maxGuiPulseGapMs",maxPulseGap_},{"config",args_.config}});}
+ void writeResult(bool success){if(args_.result.isEmpty())return;jsonSave(args_.result,{{"version",1},{"success",success&&restoreVerified_},{"error",error_},{"restoreVerified",restoreVerified_},{"startup",startup_},{"cards",cardDiagnostics()},{"route",QStringLiteral("native OLE card target + asynchronous native IPC")},{"operations",operations_},{"maxGuiPulseGapMs",maxPulseGap_},{"config",args_.config}});}
 public:
- CardEditDialog* showEdit(const Id& key,CardEditDialog::Mode mode,QString preferredKind={}){
+ CardEditDialog* showEdit(const Id& key,CardEditDialog::Mode mode,QString preferredKind={},bool asPage=false){
   traceEdit("requested");if(!mutableNow()||!cards_.count(key)){traceEdit("source-or-mutable-rejected");return nullptr;}
   if(editDialog_&&editDialog_->isVisible()){editDialog_->raise();editDialog_->activateWindow();return editDialog_.get();}
   if(appearanceDialog_){appearanceDialog_->close();appearanceDialog_.reset();}
@@ -894,7 +984,10 @@ public:
   if(!settleBeforeDialog()){traceEdit("settle-rejected");return nullptr;}const auto* c=record(key);if(!c)return nullptr;
   const auto context=model_->editContext();
   editDialog_=std::make_unique<CardEditDialog>(mode,preferredKind.isEmpty()?c->kind:preferredKind,mode==CardEditDialog::Mode::Create?QString{}:c->name,
-   CardEditDialog::AsyncSubmit([this,key,mode,context](QString kind,QString raw,memo::Done done){submitCreateByKind(key,mode,context,kind,raw,std::move(done));}));
+   CardEditDialog::AsyncSubmit([this,key,mode,context,asPage](QString kind,QString raw,memo::Done done){submitCreateByKind(key,mode,context,kind,raw,std::move(done),asPage);}));
+  if(asPage)editDialog_->setPageMode();
+  else if(mode==CardEditDialog::Mode::Rename&&groupFor(model_->layout(),c->id))
+   editDialog_->setWindowTitle(QStringLiteral("重命名当前页"));
   editDialog_->setKindsAvailability(productivityReady(),memoReady());
   auto* d=editDialog_.get();d->show();
   auto panel=reinterpret_cast<HWND>(d->winId());const auto owner=cards_.at(key)->hwnd();
@@ -904,6 +997,7 @@ public:
  }
  AppearanceDialog* showAppearance(const Id& card){
   if(!mutableNow()||!cards_.count(card))return nullptr;
+  if(cards_.at(card)->tabHidden()&&!focusPage(card))return nullptr;
   if(appearanceDialog_&&appearanceDialog_->isVisible()&&appearanceCard_==card){
    appearanceDialog_->raise();appearanceDialog_->activateWindow();return appearanceDialog_.get();
   }
@@ -954,7 +1048,21 @@ public:
   reconcileTimer_.setInterval(300);connect(&reconcileTimer_,&QTimer::timeout,this,[this]{
    if(reconcileBusy_||stopping_)return;reconcileBusy_=true;
    work([this]{worker_->reconcile([this](bool restored,bool settled,Result r){gui([this,restored,settled,r]{reconcileBusy_=false;
-    if(!restored&&!settled)return;reconcileTimer_.stop();reconciled_=true;closeRequested_=true;restoring_=false;model_->startClosing();
+    if(!restored&&!settled){
+     if(terminalPending_&&reconcileTimer_.interval()<300&&clock_.elapsed()>=quickReceiptUntil_)
+      reconcileTimer_.setInterval(300);
+     return;
+    }
+    reconcileTimer_.stop();reconcileTimer_.setInterval(300);
+    if(terminalPending_){
+     terminalPending_=false;
+     event(QStringLiteral("late-exit-receipt"),r);
+     if(!identityEqual(inventory_.identity,r.identity)){exitUnconfirmed();return;}
+     if(restored&&!r.receipt.complete){finishClose();return;}
+     if(!r.receipt.complete){exitUnconfirmed();return;}
+     finishRestoreAttempt(r);return;
+    }
+    reconciled_=true;closeRequested_=true;restoring_=false;model_->startClosing();
     event(QStringLiteral("late-native-reconciliation"),r);
     if(restored){finishClose();return;}status_=QStringLiteral("late-ack-restore-required");if(memo_&&!memoFlushedForNativeClose_)prepareMemoClose();else idle();
    });});});
@@ -994,11 +1102,11 @@ static qint64 beforeMainMs(){
 }
 int main(int argc,char**argv){
  const auto beforeMain=beforeMainMs();QElapsedTimer mainTimer;mainTimer.start();
- QApplication app(argc,argv);app.setQuitOnLastWindowClosed(false);app.setApplicationName(QStringLiteral("AeroNest"));app.setApplicationVersion(QStringLiteral("0.7.3"));
+ QApplication app(argc,argv);app.setQuitOnLastWindowClosed(false);app.setApplicationName(QStringLiteral("AeroNest"));app.setApplicationVersion(QStringLiteral("0.8.5"));
  try{
   const QStringList a=app.arguments();v3ui::Arguments args;QString check;
   for(int i=1;i<a.size();i++){
-   if(a[i]==u"--version"){fprintf(stdout,"AeroNest 0.7.3 (Windows x64)\n");return 0;}
+   if(a[i]==u"--version"){fprintf(stdout,"AeroNest 0.8.5 (Windows x64)\n");return 0;}
    if(a[i]==u"--help"){fprintf(stdout,"AeroNest [--config ABSOLUTE_JSON] [--self-check ABSOLUTE_REPORT_JSON]\n");return 0;}
    QString*v=nullptr;
    if(a[i]==u"--bridge")v=&args.bridge;else if(a[i]==u"--bridge-sha")v=&args.sha;else if(a[i]==u"--config")v=&args.config;

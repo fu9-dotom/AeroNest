@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "CardIdentity.h"
+#include <unordered_map>
 #ifdef near
 #undef near
 #endif
@@ -58,10 +59,10 @@ inline bool agrees(Point wanted,Point actual,Point spacing) noexcept {
 } // namespace detail
 
 inline bool validSnapshot(const Snapshot& value) {
-    if (value.rows.size() > card_identity::MaxCards || value.positions.size() > MaxItems) return false;
+    if (value.rows.size() > card_identity::MaxCards) return false;
     std::set<std::string_view> members;
     for (const auto& row : value.rows) {
-        if (!card_identity::validId(row.first) || row.second.size() > MaxItems-members.size()) return false;
+        if (!card_identity::validId(row.first)) return false;
         for (const auto& item : row.second)
             if (!detail::validItem(item) || !members.insert(item).second) return false;
     }
@@ -80,6 +81,16 @@ class Store {
     const std::uint64_t session_;
     std::uint64_t serial_ = 0;
     Snapshot state_;
+    // Views into immutable row storage: a snapshot and its index are swapped
+    // together, only after the durable commit. Avoid quadratic multi-selects.
+    using Owners=std::unordered_map<std::string_view,const Id*>;
+    Owners owners_;
+    static Owners indexRows(const Snapshot& s) {
+        Owners index;
+        for (const auto& row:s.rows)
+            for (const auto& key:row.second) index.emplace(key,&row.first);
+        return index;
+    }
     std::set<std::string> live_;
     std::optional<Pending> pending_;
     bool publishing_ = false;
@@ -90,6 +101,7 @@ class Store {
     template<class Save> Outcome publish(Snapshot next,Save&& save) {
         if (state_.revision == std::numeric_limits<std::uint64_t>::max() || !validSnapshot(next))
             return Invalid;
+        auto owners=indexRows(next);
         next.revision = state_.revision + 1;
         struct PublishingGuard { bool& flag; ~PublishingGuard() { flag = false; } } guard{publishing_};
         publishing_ = true;
@@ -98,25 +110,26 @@ class Store {
         } catch (...) {
             return SaveFailed;
         }
-        state_.swap(next); // allocations, revision and validation precede the durable write
+        state_.swap(next);
+        owners_.swap(owners);
         return Changed;
     }
 
 public:
     Store(std::uint64_t session,Snapshot initial,std::set<std::string> live)
         : session_(session),state_(std::move(initial)),live_(std::move(live)) {
-        if (!session_ || !validSnapshot(state_) || live_.size() > MaxItems ||
+        if (!session_ || !validSnapshot(state_) ||
             !std::all_of(live_.begin(),live_.end(),detail::validItem))
             throw std::invalid_argument("invalid inventory, membership, placement or session");
+        owners_=indexRows(state_);
     }
     Store(const Store&) = delete;
     Store& operator=(const Store&) = delete;
 
     const Snapshot& state() const noexcept { return state_; }
     Owner owner(const std::string& item) const {
-        for (const auto& row : state_.rows)
-            if (std::find(row.second.begin(),row.second.end(),item) != row.second.end()) return row.first;
-        return std::nullopt;
+        const auto it=owners_.find(item);
+        return it==owners_.end()?Owner{}:Owner{*it->second};
     }
 
     template<class Save> Outcome addEmptyCard(std::uint64_t revision,const Id& card,Save&& save) {

@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "CardIdentity.h"
 #include "CardName.h"
+#include "TabPosition.h"
 #include "DesktopPositionProtocol.h"
 #include <QByteArray>
 #include <QDir>
@@ -18,6 +19,7 @@
 #include <QThread>
 #include <QVector>
 #include <cmath>
+#include <limits>
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -35,7 +37,46 @@ struct CardState {
     QStringList itemIds;
     bool pinned = false;
 };
-struct Workspace { int version = 1; QVector<CardState> cards; };
+// Groups reference cards, never their contents. Original frames remain available
+// for detaching; scroll position, style and membership belong to each page.
+struct TabGroup {
+    QStringList pages;
+    QString active;
+    QPointF anchorDip;
+    QSizeF expandedSizeDip;
+    bool collapsed=false, pinned=false;
+    card_tabs::Position position=card_tabs::Position::Top;
+};
+struct Workspace {
+    int version = 1;
+    QVector<CardState> cards;
+    QVector<TabGroup> groups;
+};
+inline constexpr int CurrentVersion=5;
+inline int versionForWrite(const Workspace& w){
+    // Keep older readers working until a side rail has actually been chosen.
+    if(w.version>=5)return w.version;
+    for(const auto& group:w.groups)if(group.position!=card_tabs::Position::Top)return 5;
+    return w.version>=4 || !w.groups.isEmpty()?4:3;
+}
+inline const TabGroup* groupFor(const Workspace& w,const QString& id) {
+    for(const auto& group:w.groups) if(group.pages.contains(id))return &group;
+    return nullptr;
+}
+inline bool pageVisible(const Workspace& w,const QString& id) {
+    const auto* group=groupFor(w,id);
+    return !group||group->active==id;
+}
+inline CardState frameFor(const Workspace& w,const CardState& card) {
+    auto result=card;
+    if(const auto* group=groupFor(w,card.id)){
+        result.anchorDip=group->anchorDip;
+        result.expandedSizeDip=group->expandedSizeDip;
+        result.collapsed=group->collapsed;
+        result.pinned=group->pinned;
+    }
+    return result;
+}
 enum class LoadStatus { Missing, Loaded, Invalid, IoError };
 struct LoadResult {
     LoadStatus status = LoadStatus::Invalid;
@@ -44,7 +85,7 @@ struct LoadResult {
     QByteArray bytes;
 };
 namespace detail {
-inline constexpr qint64 MaxBytes = 1024 * 1024;
+inline constexpr qint64 MaxBytes = desktop_position_protocol::WorkspaceBytes;
 inline bool fail(QString *error, const QString &message) {
     if (error) *error = message;
     return false;
@@ -54,14 +95,13 @@ inline bool bounded(double v, double low, double high) {
 }
 inline bool validCardCount(int version,qsizetype count) {
     return (version == 1 && count == 2) ||
-           ((version == 2 || version == 3) && count >= 1 && count <= static_cast<qsizetype>(card_identity::MaxCards));
+           ((version >= 2 && version <= CurrentVersion) && count >= 1 && count <= static_cast<qsizetype>(card_identity::MaxCards));
 }
 inline bool validWorkspace(const Workspace &w, QString *error) {
     if (!validCardCount(w.version,w.cards.size()))
         return fail(error, w.version == 1 ? QStringLiteral("Expected schema version 1 and exactly two cards") :
-                                          QStringLiteral("Expected schema version 2 or 3 and one to 32 cards"));
+                                          QStringLiteral("Expected schema version 2–5 and one to 32 cards"));
     QSet<QString> cards, items;
-    qsizetype total = 0;
     for (const auto &c : w.cards) {
         const bool identity = w.version == 1 ?
             ((c.id == u"grid-1" && c.kind == u"grid") || (c.id == u"files-1" && c.kind == u"files")) :
@@ -80,10 +120,8 @@ inline bool validWorkspace(const Workspace &w, QString *error) {
             !bounded(c.anchorDip.y(), -1000000, 1000000) ||
             !bounded(c.expandedSizeDip.width(), 1, 20000) ||
             !bounded(c.expandedSizeDip.height(), 1, 20000) ||
-            c.scrollOffset < 0 || c.scrollOffset > 512)
+            c.scrollOffset < 0)
             return fail(error, QStringLiteral("Invalid name, DIP geometry, or scroll offset"));
-        total += c.itemIds.size();
-        if (total > 512) return fail(error, QStringLiteral("Too many item references"));
         for (const auto &id : c.itemIds) {
             if (id.size() > 32768 || id.contains(QChar::Null) || (w.version >= 2 && !id.isValidUtf16()) ||
                 !((id.startsWith(u"file:") && id.size() > 5) ||
@@ -92,6 +130,25 @@ inline bool validWorkspace(const Workspace &w, QString *error) {
             const QString key = id.toCaseFolded();
             if (items.contains(key)) return fail(error, QStringLiteral("Duplicate item membership"));
             items.insert(key);
+        }
+    }
+    if(w.version<4 && !w.groups.isEmpty())
+        return fail(error,QStringLiteral("Tab groups require schema version 4 or newer"));
+    QSet<QString> assigned;
+    for(const auto& group:w.groups) {
+        if(card_tabs::positionName(group.position).isEmpty()||
+           (w.version<5&&group.position!=card_tabs::Position::Top))
+            return fail(error,QStringLiteral("Invalid tab position for layout version"));
+        if(group.pages.size()<2 || !group.pages.contains(group.active) ||
+           !bounded(group.anchorDip.x(),-1000000,1000000) ||
+           !bounded(group.anchorDip.y(),-1000000,1000000) ||
+           !bounded(group.expandedSizeDip.width(),1,20000) ||
+           !bounded(group.expandedSizeDip.height(),1,20000))
+            return fail(error,QStringLiteral("Invalid tab group or frame"));
+        for(const auto& id:group.pages){
+            if(!cards.contains(id)||assigned.contains(id))
+                return fail(error,QStringLiteral("Unknown or repeated tab page"));
+            assigned.insert(id);
         }
     }
     if (error) error->clear();
@@ -167,13 +224,27 @@ inline QByteArray encode(const Workspace &w, QString *error = nullptr) {
             {"expandedSizeDip", QJsonArray{c.expandedSizeDip.width(), c.expandedSizeDip.height()}},
             {"collapsed", c.collapsed}, {"scrollOffset", c.scrollOffset}, {"itemIds", items}
         };
-        if (w.version == 3) card.insert(QStringLiteral("pinned"),c.pinned);
+        if (w.version >= 3) card.insert(QStringLiteral("pinned"),c.pinned);
         cards.append(card);
     }
-    const QByteArray bytes = QJsonDocument(QJsonObject{{"version", w.version}, {"cards", cards}})
-        .toJson(QJsonDocument::Compact);
+    QJsonObject root{{"version",w.version},{"cards",cards}};
+    if(w.version>=4){
+        QJsonArray groups;
+        for(const auto& group:w.groups){
+            QJsonObject entry{
+                {"pages",QJsonArray::fromStringList(group.pages)},{"active",group.active},
+                {"anchorDip",QJsonArray{group.anchorDip.x(),group.anchorDip.y()}},
+                {"expandedSizeDip",QJsonArray{group.expandedSizeDip.width(),group.expandedSizeDip.height()}},
+                {"collapsed",group.collapsed},{"pinned",group.pinned}
+            };
+            if(w.version>=5)entry.insert(QStringLiteral("position"),card_tabs::positionName(group.position));
+            groups.append(entry);
+        }
+        root.insert(QStringLiteral("groups"),groups);
+    }
+    const QByteArray bytes=QJsonDocument(root).toJson(QJsonDocument::Compact);
     if (bytes.size() > detail::MaxBytes) {
-        detail::fail(error, QStringLiteral("Encoded layout exceeds 1 MiB"));
+        detail::fail(error, QStringLiteral("Encoded layout exceeds the workspace byte budget"));
         return {};
     }
     if (error) error->clear();
@@ -184,9 +255,9 @@ inline LoadResult decode(const QByteArray &bytes) {
     LoadResult result;
     result.bytes = bytes;
     const auto invalid = [&](const QString &message) { result.error = message; return result; };
-    if (bytes.size() > detail::MaxBytes) return invalid(QStringLiteral("Layout exceeds 1 MiB"));
+    if (bytes.size() > detail::MaxBytes) return invalid(QStringLiteral("Layout exceeds the workspace byte budget"));
     // Validate original tokens before Qt can coalesce duplicate fields. Enforce
-    // the result for v2/v3, so old v1 JSON keeps the legacy decoder behavior.
+    // the result for v2 and later, so old v1 JSON keeps the legacy decoder behavior.
     QString strictError;
     try {
         const auto raw = bytes.toStdString();
@@ -200,8 +271,9 @@ inline LoadResult decode(const QByteArray &bytes) {
         return invalid(QStringLiteral("Invalid layout JSON: %1").arg(parse.errorString()));
     const auto root = doc.object();
     int version = 0;
-    if (!detail::fields(root, {"version", "cards"}) ||
-        !detail::integer(root.value("version"), 1, 3, &version) ||
+    if (!detail::integer(root.value("version"),1,CurrentVersion,&version) ||
+        !(version>=4 ? (detail::fields(root,{"version","cards","groups"}) && root.value("groups").isArray())
+                     : detail::fields(root,{"version","cards"})) ||
         !root.value("cards").isArray())
         return invalid(QStringLiteral("Invalid layout root schema"));
     if (version >= 2 && !strictError.isEmpty())
@@ -217,30 +289,57 @@ inline LoadResult decode(const QByteArray &bytes) {
         const auto c = value.toObject();
         QStringList expected{"id", "kind", "name", "anchorDip", "expandedSizeDip",
                              "collapsed", "scrollOffset", "itemIds"};
-        if (version == 3) expected.append(QStringLiteral("pinned"));
+        if (version >= 3) expected.append(QStringLiteral("pinned"));
         if (!detail::fields(c, expected) ||
             !c.value("id").isString() || !c.value("kind").isString() ||
             !c.value("name").isString() || !c.value("collapsed").isBool() ||
-            (version == 3 && !c.value("pinned").isBool()) ||
+            (version >= 3 && !c.value("pinned").isBool()) ||
             !c.value("itemIds").isArray())
             return invalid(QStringLiteral("Invalid card fields/types"));
         CardState state;
         state.id = c.value("id").toString(); state.kind = c.value("kind").toString();
         state.name = c.value("name").toString(); state.collapsed = c.value("collapsed").toBool();
-        state.pinned = version == 3 ? c.value("pinned").toBool() : false;
+        state.pinned = version >= 3 ? c.value("pinned").toBool() : false;
         double x = 0, y = 0, width = 0, height = 0;
         if (!detail::pair(c.value("anchorDip"), -1000000, 1000000, &x, &y) ||
             !detail::pair(c.value("expandedSizeDip"), 1, 20000, &width, &height) ||
-            !detail::integer(c.value("scrollOffset"), 0, 512, &state.scrollOffset))
+            !detail::integer(c.value("scrollOffset"), 0, (std::numeric_limits<int>::max)(), &state.scrollOffset))
             return invalid(QStringLiteral("Invalid DIP geometry or scroll offset"));
         state.anchorDip = QPointF(x, y); state.expandedSizeDip = QSizeF(width, height);
         const auto items = c.value("itemIds").toArray();
-        if (items.size() > 512) return invalid(QStringLiteral("Too many item references"));
         for (const auto &id : items) {
             if (!id.isString()) return invalid(QStringLiteral("Item reference must be a string"));
             state.itemIds.append(id.toString());
         }
         workspace.cards.append(state);
+    }
+    if(version>=4){
+        const auto groups=root.value("groups").toArray();
+        if(groups.size()>cards.size()/2)return invalid(QStringLiteral("Too many tab groups"));
+        for(const auto& raw:groups){
+            const auto g=raw.toObject();
+            double x=0,y=0,w=0,h=0;
+            QStringList expected{"pages","active","anchorDip","expandedSizeDip","collapsed","pinned"};
+            if(version>=5)expected.append(QStringLiteral("position"));
+            if(!detail::fields(g,expected) ||
+               !g.value("pages").isArray() || !g.value("active").isString() ||
+               !g.value("collapsed").isBool() || !g.value("pinned").isBool() ||
+               !detail::pair(g.value("anchorDip"),-1000000,1000000,&x,&y) ||
+               !detail::pair(g.value("expandedSizeDip"),1,20000,&w,&h))
+                return invalid(QStringLiteral("Invalid tab group fields"));
+            const auto pages=g.value("pages").toArray();
+            if(pages.size()>cards.size())return invalid(QStringLiteral("Too many tab references"));
+            TabGroup group;
+            if(version>=5&&!card_tabs::readPosition(g.value("position").toString(),group.position))
+                return invalid(QStringLiteral("Invalid tab position"));
+            for(const auto& id:pages){
+                if(!id.isString())return invalid(QStringLiteral("Invalid tab reference"));
+                group.pages.append(id.toString());
+            }
+            group.active=g.value("active").toString();group.anchorDip={x,y};group.expandedSizeDip={w,h};
+            group.collapsed=g.value("collapsed").toBool();group.pinned=g.value("pinned").toBool();
+            workspace.groups.push_back(std::move(group));
+        }
     }
     if (!detail::validWorkspace(workspace, &result.error)) return result;
     result.workspace = workspace;

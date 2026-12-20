@@ -45,6 +45,7 @@ private:
  std::function<void(QPoint)>menu_;std::function<void()>close_;
  bool compactView() const;
  void syncSummary();
- Qt::Edges edgeAt(QPoint)const;void commitGeometry();void cancelGesture();void performLocate();void updatePalette();void updateRowAppearance();void syncHeader();void requestPinned(bool);
+ enum class GeometryChange { Gesture, Fold };
+ Qt::Edges edgeAt(QPoint)const;void commitGeometry(GeometryChange);void cancelGesture();void performLocate();void updatePalette();void updateRowAppearance();void syncHeader();void requestPinned(bool);
 };
 }

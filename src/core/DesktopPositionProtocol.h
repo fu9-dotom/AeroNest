@@ -9,7 +9,9 @@
 #include <vector>
 
 namespace desktop_position_protocol {
-constexpr std::size_t MaxBytes=262144,MaxItems=512,MaxIdBytes=4096;
+// Separate defensive JSON byte budgets from the number of desktop entries.
+constexpr std::size_t MaxBytes=262144,MaxIdBytes=4096;
+constexpr std::size_t WorkspaceBytes=64u*1024u*1024u;
 constexpr int CoordinateLimit=1000000;
 struct Point {int x=0,y=0;};
 inline bool operator==(Point a,Point b){return a.x==b.x&&a.y==b.y;}
@@ -22,10 +24,9 @@ class Parser {
  unsigned code(){unsigned n=0;for(int i=0;i<4;++i){need(at<s.size()&&hex(s[at])>=0,"JSON_ESCAPE");n=(n<<4)|unsigned(hex(s[at++]));}return n;}
  static void utf8(std::string &out,unsigned c){if(c<128)out+=char(c);else if(c<2048){out+=char(0xc0|(c>>6));out+=char(0x80|(c&63));}else if(c<65536){out+=char(0xe0|(c>>12));out+=char(0x80|((c>>6)&63));out+=char(0x80|(c&63));}else{out+=char(0xf0|(c>>18));out+=char(0x80|((c>>12)&63));out+=char(0x80|((c>>6)&63));out+=char(0x80|(c&63));}}
 public:
- // Native protocol callers retain MaxBytes; the standalone workspace can opt
- // into its own bound without widening the wire or joint document limit.
+ // Only a workspace or its verified positions journal opts into the larger budget.
  explicit Parser(const std::string &input,std::size_t maxBytes=MaxBytes):s(input){
-  need(maxBytes<=1024*1024&&s.size()<=maxBytes,"JSON_TOO_LARGE");
+  need(maxBytes<=WorkspaceBytes&&s.size()<=maxBytes,"JSON_TOO_LARGE");
  }
  enum class DuplicateFields { Reject, Allow };
  std::size_t offset() const noexcept {return at;}
@@ -43,7 +44,7 @@ public:
   std::int64_t n=0;const auto start=at;while(at<s.size()&&s[at]>='0'&&s[at]<='9'){n=n*10+(s[at++]-'0');need(n<=CoordinateLimit,"COORDINATE_RANGE");}
   need(at-start==1||s[start]!='0',"JSON_LEADING_ZERO");need(at>=s.size()||(s[at]!='.'&&s[at]!='e'&&s[at]!='E'),"INTEGER_REQUIRED");return negative?-int(n):int(n);
  }
- Positions positions(){Positions out;expect('{');if(take('}'))return out;for(;;){const auto id=string();need(!id.empty()&&id.size()<=MaxIdBytes&&id.find('\0')==std::string::npos,"ID_RANGE");need(id.rfind("file:",0)==0||id.rfind("shell:",0)==0,"ID_FORMAT");expect(':');expect('[');int x=integer();expect(',');int y=integer();expect(']');need(out.emplace(id,Point{x,y}).second,"DUPLICATE_ID");need(out.size()<=MaxItems,"TOO_MANY_ITEMS");if(take('}'))break;expect(',');}return out;}
+ Positions positions(){Positions out;expect('{');if(take('}'))return out;for(;;){const auto id=string();need(!id.empty()&&id.size()<=MaxIdBytes&&id.find('\0')==std::string::npos,"ID_RANGE");need(id.rfind("file:",0)==0||id.rfind("shell:",0)==0,"ID_FORMAT");expect(':');expect('[');int x=integer();expect(',');int y=integer();expect(']');need(out.emplace(id,Point{x,y}).second,"DUPLICATE_ID");if(take('}'))break;expect(',');}return out;}
  // Duplicate-field policy may be handled per record by callers that only need syntax.
  void skip(unsigned depth=0,DuplicateFields duplicates=DuplicateFields::Reject){need(depth<24,"JSON_DEPTH");ws();need(at<s.size(),"JSON_SYNTAX");
   if(s[at]=='{'){++at;std::set<std::string> keys;if(take('}'))return;for(;;){if(duplicates==DuplicateFields::Reject)need(keys.insert(string()).second,"DUPLICATE_FIELD");else string();expect(':');skip(depth+1,duplicates);if(take('}'))return;expect(',');}}

@@ -24,7 +24,7 @@ class NativeDropTargetRegistration final
 public:
     // One callback per drop, in the order supplied by Explorer.
     using Callback = std::function<bool(const QStringList&)>;
-    static constexpr UINT MaxPaths = 512;
+    static constexpr size_t DropBytes = 64u*1024u*1024u;
 
     using Feedback = std::function<void(bool)>;
     NativeDropTargetRegistration() = default;
@@ -227,11 +227,11 @@ private:
 
         // CF_HDROP is a bounded double-NUL-terminated list, not a single filename.
         // Check the complete allocation before handing it to shell32, including
-        // per-path, total-length and item-count limits. Do not accept a prefix.
+        // per-path and total byte budgets. Do not accept a prefix.
         static UINT boundedCount(HGLOBAL block)
         {
             const size_t bytes = GlobalSize(block);
-            if (bytes < sizeof(DROPFILES))
+            if (bytes < sizeof(DROPFILES) || bytes > DropBytes)
                 return 0;
             const LockedGlobal locked(block);
             if (!locked.bytes)
@@ -249,13 +249,14 @@ private:
             };
             UINT count = 0;
             size_t first = 0;
-            for (size_t i = 0; i + 1 < units && i < 1024u * 1024u; ++i) {
+            for (size_t i = 0; i + 1 < units; ++i) {
                 if (i - first > 32767u)
                     return 0;
                 if (!nul(i))
                     continue;
-                if (i == first || ++count > MaxPaths)
+                if (i == first)
                     return 0;
+                ++count;
                 if (nul(i + 1))
                     return count;
                 first = i + 1;

@@ -83,15 +83,22 @@ public:
     void setReminderClickHandler(std::function<void()>f){reminderClick_=std::move(f);}
     QMenu* menu() const { return menu_.get(); }
 
+    void setExiting(bool exiting) {
+        exiting_=exiting;
+        quit_->setEnabled(!exiting);
+        quit_->setText(exiting?QStringLiteral("正在退出…"):QStringLiteral("退出"));
+        icon_->setToolTip(exiting?QStringLiteral("AeroNest · 正在退出…"):QStringLiteral("桌面卡片"));
+    }
     void setActionsEnabled(bool editingAllowed, bool exitAllowed=true) {
         nativeAllowed_=editingAllowed;
         for (auto* action : {newGrid_,newFiles_,search_,settings_,collapse_,expand_})
             action->setEnabled(editingAllowed);
-        quit_->setEnabled(exitAllowed);
+        quit_->setEnabled(exitAllowed&&!exiting_);
     }
 
 private:
     void queueClick(){if(clickQueued_)return;clickQueued_=true;QTimer::singleShot(0,this,[this]{const bool reminder=reminderPending_,activated=activatePending_;reminderPending_=activatePending_=clickQueued_=false;if(reminder){if(reminderClick_)reminderClick_();}else if(activated)search_->trigger();});}
+    bool exiting_=false;
     bool activatePending_=false,reminderPending_=false,clickQueued_=false,nativeAllowed_=true;std::function<void()>reminderClick_;QAction*newMemo_=nullptr;
     QAction* addAction(QString name, QString label, std::function<void()> handler) {
         auto* action=menu_->addAction(label);

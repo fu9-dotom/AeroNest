@@ -243,9 +243,42 @@ public:
     // The same HWND, drop target, selection model and references are reused.
     // A view switch never moves shell items or replays the membership list.
     bool isDock() const noexcept { return dock_; }
-    void setDockRequestHandler(std::function<void()> f){dockRequest_=std::move(f);}
+    using TabRequest=std::function<void(card_tabs::Command,const QString&)>;
+    void setTabHandlers(TabRequest request,std::function<card_tabs::Labels()> choices){
+        tabRequest_=std::move(request);joinChoices_=std::move(choices);
+    }
+    void setTabStrip(card_tabs::Strip strip,bool repaint=false){
+        resetItemHover();
+        tabs_=std::move(strip);
+        if(repaint)render();
+    }
+    bool tabHidden()const noexcept{return tabHidden_;}
+    bool tabReady()const noexcept{return !pinPending_&&readyForDeletion();}
+    // Inactive pages keep their row model and drop registration, never a
+    // visible window, active gesture, background animation or large bitmap.
+    bool parkTab(){
+        if(!window_||!desktopBandOwn(window_)||pressed_||inQuit_)return false;
+        if(IsWindowVisible(window_))ShowWindow(window_,SW_HIDE);
+        if(IsWindowVisible(window_))return false;
+        tabHidden_=true;presentationDeferred_=false;hover_=false;
+        resetItemHover();clearSelection();scrollEnd_.stop();frames_.stop();
+        highlight_.clear();++highlightToken_;dropHighlight_=false;
+        releaseSurface();
+        return true;
+    }
+    bool showTab(){
+        if(!tabHidden_)return presentPrepared();
+        if(!window_||!desktopBandOwn(window_)||failure_||inQuit_||presentationDepth_)return false;
+        tabHidden_=false;
+        try{
+            render();ShowWindow(window_,SW_SHOWNOACTIVATE);
+            if(IsWindowVisible(window_)&&desktopBandPlace(window_,host_))return true;
+        }catch(...){}
+        parkTab();return false;
+    }
+    void setDockRequestHandler(std::function<void(aero_dock::Placement)> f){dockRequest_=std::move(f);}
     bool restoreView(bool dock,PersistentState state) {
-        if((dock&&!options_.grid)||pressed_||pinPending_||inMenu_||frames_.isActive()||movePending_||resizePending_)return false;
+        if((dock&&tabs_.grouped())||pressed_||pinPending_||inMenu_||frames_.isActive()||movePending_||resizePending_)return false;
         const bool previous=dock_,oldLeft=railFromLeft_;
         dock_=dock;
         railFromLeft_=dock_&&aero_dock::edgeFor((workArea_.right-workArea_.left)/ratio_,state.anchorDip.x())<0;
@@ -261,8 +294,8 @@ public:
     }
     QSize expandedSizeDip() const noexcept { return QSize(qRound(expandedSizeDip_.width()),qRound(expandedSizeDip_.height())); }
     QSize minimumSizePixels() const noexcept {
-        return QSize(std::min(qRound((dock_?qreal(aero_dock::width):options_.grid?176.0:250.0)*ratio_),std::max(1,int(workArea_.right-workArea_.left))),
-                     std::min(qRound((dock_?qreal(aero_dock::minimumHeight):options_.grid?160.0:120.0)*ratio_),std::max(1,int(workArea_.bottom-workArea_.top))));
+        return QSize(std::min(qRound((dock_?qreal(aero_dock::width):options_.grid&&!tabs_.grouped()?176.0:250.0)*ratio_),std::max(1,int(workArea_.right-workArea_.left))),
+                     std::min(qRound((dock_?qreal(aero_dock::minimumHeight):options_.grid||tabs_.grouped()?160.0:120.0)*ratio_),std::max(1,int(workArea_.bottom-workArea_.top))));
     }
     QSize maximumSizePixels() const noexcept { return QSize(workArea_.right-workArea_.left,workArea_.bottom-workArea_.top); }
     int scrollOffset() const noexcept { return offset_; }
@@ -299,8 +332,8 @@ public:
         QTimer::singleShot(1600,&sample_,[this,token]{if(token==highlightToken_){highlight_.clear();queueHoverPaint();}});
         return true;
     }
-    // The stored name, painted name, and native caption agree, including
-    // an explicitly blank name. Header hit testing is independent of text.
+    // Retain an explicit blank name. The compact view and tab strip alone
+    // substitute a type label; that fallback is never written to storage.
     QString displayTitle() const { return options_.title; }
     void setTitle(QString title) {
         if(title==options_.title){
@@ -312,7 +345,7 @@ public:
             if(!SetWindowTextW(window_,caption.c_str()))
                 throw std::runtime_error("Change native card window title");
         }
-        options_.title=std::move(title);
+        options_.title=std::move(title);pocketWidth_=0.;
         titlePaintPending_=true;
         render();
     }
@@ -321,6 +354,8 @@ public:
         return options_.grid?card_visual::shortcutLabel(key,label):label;
     }
     RECT titleBounds() const {
+        if(tabs_.grouped())return screenRect(tabs_.layout(logicalRect()).box(tabs_.current));
+        if(usesPocket()&&isCollapsed())return screenRect(card_tabs::pocketText(logicalRect()));
         if(dock_||(options_.grid&&!isExpanded()))return RECT{};
         return screenRect(options_.grid?glassHeaderTitleBox(logicalRect()):file_card::titleBox(logicalRect()));
     }
@@ -331,14 +366,14 @@ public:
     RECT labelBounds(int index) const {
         const int at=index-offset_;
         if(!isExpanded()||at<0||at>=pageSize()||index>=rows_.size())return RECT{};
-        return screenRect(dock_?aero_dock::label(logicalRect(),at):options_.grid?glassGridLabel(logicalRect(),at):file_card::labelBox(logicalRect(),at,appearance_));
+        return screenRect(dock_?aero_dock::label(logicalRect(),at):options_.grid?glassGridLabel(contentRect(),at):file_card::labelBox(contentRect(),at,appearance_));
     }
     RECT glyphBounds(int index) const {
         const int at=index-offset_;
         if(!isExpanded()||at<0||at>=pageSize()||index>=rows_.size())return RECT{};
         if(dock_)return screenRect(aero_dock::icon(logicalRect(),at));
-        if(options_.grid)return screenRect(ac_glass_detail::centered(glassGridIconTile(logicalRect(),at).center(),glassGridGlyphSize,glassGridGlyphSize));
-        const auto row=file_card::row(logicalRect(),at,appearance_);
+        if(options_.grid)return screenRect(ac_glass_detail::centered(glassGridIconTile(contentRect(),at).center(),glassGridGlyphSize,glassGridGlyphSize));
+        const auto row=file_card::row(contentRect(),at,appearance_);
         return screenRect(ac_glass_detail::centered(QPointF(row.left()+file_card::glyphCenterInset,row.center().y()),file_card::glyphSize,file_card::glyphSize));
     }
 
@@ -367,7 +402,12 @@ public:
         if(!changed)return;
         details.title=title;
         if(!image.isNull())details.glyph=image;
-        if(rows_.contains(key))render();
+        // Updating thousands of off-screen icons must not scan the entire
+        // list for every arrival. The next scroll/switch paints from details.
+        if(tabHidden_||presentationDeferred_||(isCollapsed()&&!usesPocket()))return;
+        const int sample=usesTiles()?std::max(4,pageSize()):pageSize();
+        for(int i=offset_;i<rows_.size()&&i-offset_<sample;++i)
+            if(rows_.at(i)==key){render();break;}
     }
     // Coalesce content and metadata updates into one layered presentation.
     // Startup keeps the HWND hidden until its saved geometry and rows are ready.
@@ -530,9 +570,14 @@ private:
     QElapsedTimer motion_;
     NativeDropTargetRegistration drop_;
     Options options_;
-    bool dock_=false,railFromLeft_=false;
+    bool dock_=false,railFromLeft_=false,tabHidden_=false;
+    card_tabs::Strip tabs_;
+    TabRequest tabRequest_;
+    std::function<card_tabs::Labels()> joinChoices_;
+    mutable qreal pocketWidth_=0.;
+    bool titleHover_=false;
     int pressPage_=0;
-    std::function<void()> dockRequest_;
+    std::function<void(aero_dock::Placement)> dockRequest_;
     int presentationDepth_=0,presentations_=0;
     bool presentationPending_=false,presentationDeferred_=false;
     bool titlePaintPending_=false;
@@ -570,7 +615,7 @@ private:
     void beginMarquee(const QPointF& where){
         auto& m=marquee_.emplace();
         m.origin=where;
-        m.clip=logicalRect().adjusted(1,file_card::header,-1,-1);
+        m.clip=contentRect().adjusted(1,file_card::header,-1,-1);
         m.before=selectedKeys_;m.first=offset_;
         const int visible=std::min(pageSize(),int(rows_.size())-m.first);
         m.targets.reserve(visible);
@@ -727,7 +772,7 @@ private:
             resetItemHover();
             const QPointF where(GET_X_LPARAM(lp)/ratio_,GET_Y_LPARAM(lp)/ratio_);
             // A hidden compact pin must not intercept an expand click or drag.
-            if((!options_.grid||!isCollapsed()||hover_||pinPending_)&&pinBox().contains(where)){
+            if((!usesPocket()||!isCollapsed()||hover_||pinPending_)&&pinBox().contains(where)){
                 if(pinPending_||!pinRequest_)return 0;
                 pressed_=true;moved_=false;pressPin_=true;pressFold_=pressMove_=false;pressedResize_=0;
                 pressedPath_.clear();pressScreen_=cursor;lastPointerScreen_=cursor;beginCapture(w);return 0;
@@ -746,6 +791,14 @@ private:
                 lastPointerScreen_=cursor;
                 beginCapture(w);return 0;
             }
+            const auto tabLayout=tabs_.layout(logicalRect());
+            const int tabHit=tabLayout.hit(where);
+            if(tabHit!=card_tabs::None){
+                tabs_.pressed=tabHit;pressed_=true;moved_=false;pressFold_=false;pressedResize_=0;
+                pressMove_=!pinned_&&!pinPending_;pressedPath_.clear();
+                pressScreen_=lastPointerScreen_=cursor;pressOrigin_=dragAnchorOrigin();
+                beginCapture(w);if(pressed_)render();return 0;
+            }
             if(dock_&&isExpanded()&&maxOffset()>0){
                 const int page=aero_dock::pageAt(logicalRect(),where);
                 if(page){
@@ -761,7 +814,7 @@ private:
             const bool collapsed=targetPhase_<.5;
             // Resize, pin and fold win hit testing. On non-empty cards the
             // header moves the card; blank content selects even when pinned.
-            const bool box=at<0&&!pressFold_&&isExpanded()&&!rows_.isEmpty()&&
+            const bool box=at<0&&!pressFold_&&isExpanded()&&!rows_.isEmpty()&&!tabLayout.overRail(where)&&
                            where.y()>=(dock_?qreal(aero_dock::header):file_card::header);
             pressMove_=at<0&&!pressFold_&&!box&&!pinned_&&!pinPending_;
             if(box)beginMarquee(where);
@@ -803,7 +856,7 @@ private:
             return 0;
         }
         case WM_MOUSELEAVE: {
-            const bool fade=options_.grid&&isCollapsed()&&hover_&&animate_&&!pressed_&&!inQuit_;
+            const bool fade=usesPocket()&&isCollapsed()&&hover_&&animate_&&!pressed_&&!inQuit_;
             hover_=false;resetItemHover();
             if(fade){pocketPinFade_=.75;hoverStep_.start(24);}
             queueHoverPaint();
@@ -832,7 +885,7 @@ private:
             // SetFocus during first activation can target this very same HWND.
             // Do not cancel its first click or release its capture in that case.
             if(!inMenu_&&reinterpret_cast<HWND>(wp)!=w){
-                if(marquee_||pressPage_)finishPress(false,lastPointerScreen_);
+                if(marquee_||pressPage_||tabs_.pressed!=card_tabs::None)finishPress(false,lastPointerScreen_);
                 clearSelection();
                 resetItemHover();
                 // A release after switching windows must not reselect the item.
@@ -842,13 +895,16 @@ private:
             }
             return DefWindowProcW(w,msg,wp,lp);
         case WM_KEYDOWN:
+            if(wp==VK_TAB&&(GetKeyState(VK_CONTROL)&0x8000)&&canTurnTab()){
+                turnTab((GetKeyState(VK_SHIFT)&0x8000)?-1:1);return 0;
+            }
             if(wp==VK_ESCAPE&&pressed_){finishPress(false,lastPointerScreen_);return 0;}
             if(wp==VK_ESCAPE&&!selectedKeys_.isEmpty()){
                 clearSelection();queueHoverPaint();return 0;
             }
-            if(dock_&&!pressed_&&!inMenu_&&!inQuit_&&isExpanded()&&!frames_.isActive()&&
+            if(!pressed_&&!inMenu_&&!inQuit_&&!tabHidden_&&isExpanded()&&!frames_.isActive()&&
                (wp==VK_NEXT||wp==VK_PRIOR||wp==VK_HOME||wp==VK_END)){
-                railScroll(wp==VK_HOME?0:wp==VK_END?maxOffset():nextPage(wp==VK_NEXT?1:-1));
+                scrollToOffset(wp==VK_HOME?0:wp==VK_END?maxOffset():nextPage(wp==VK_NEXT?1:-1));
                 return 0;
             }
             if(wp=='A'&&(GetKeyState(VK_CONTROL)&0x8000)&&!pressed_&&!inMenu_&&!inQuit_&&
@@ -859,10 +915,19 @@ private:
             }
             return DefWindowProcW(w,msg,wp,lp);
         case WM_MOUSEWHEEL: {
+            if(canTurnTab()){
+                POINT cursor{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+                if(ScreenToClient(w,&cursor)){
+                    const QPointF pt(cursor.x/ratio_,cursor.y/ratio_);
+                    if((pt.y()>=0.&&pt.y()<file_card::header)||tabs_.layout(logicalRect()).overRail(pt)){
+                        turnTab(GET_WHEEL_DELTA_WPARAM(wp)>0?-1:1);return 0;
+                    }
+                }
+            }
             const int next=std::clamp(offset_+(GET_WHEEL_DELTA_WPARAM(wp)>0?-1:1),0,maxOffset());
             if(!pressed_&&isExpanded()&&offset_!=next){
                 resetItemHover();offset_=next;
-                if(!options_.grid)scrollEnd_.start(750);
+                if(!usesTiles())scrollEnd_.start(750);
                 if(hover_){POINT cursor{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
                     if(ScreenToClient(w,&cursor))trackItemHover(QPointF(cursor.x/ratio_,cursor.y/ratio_));}
                 if(!appearancePreview_)notifyGeometry(Scroll);queueHoverPaint();
@@ -886,11 +951,24 @@ private:
             }
             AppendMenuW(menu,MF_STRING,3,targetPhase_>.5?L"收起":L"展开");
             if(pinRequest_)AppendMenuW(menu,MF_STRING|(pinned_?MF_CHECKED:0)|(pinPending_?MF_GRAYED:0),13,pinned_?L"取消固定":L"固定位置和大小");
-            if(options_.grid&&dockRequest_)AppendMenuW(menu,MF_STRING,14,dock_?L"切换为快捷方式网格":L"切换为侧边栏");
+            appendDockMenu(menu);
             if(appearanceRequest_)AppendMenuW(menu,MF_STRING,5,L"外观设置…");
             if(createRequest_)AppendMenuW(menu,MF_STRING,6,L"新建卡片…");
-            if(renameRequest_)AppendMenuW(menu,MF_STRING,7,L"重命名…");
-            if(deleteRequest_)AppendMenuW(menu,MF_STRING,8,L"删除卡片…");
+            const auto choices=tabRequest_&&joinChoices_?joinChoices_():card_tabs::Labels{};
+            if(tabRequest_){
+                AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+                AppendMenuW(menu,MF_STRING,15,L"新建标签页…");
+                if(!choices.isEmpty())appendPages(menu,L"合并为标签页",choices,JoinStart,-1);
+                if(tabs_.grouped()){
+                    appendPages(menu,L"切换标签页",tabs_.labels,PageStart,tabs_.current);
+                    appendTabPosition(menu);
+                    AppendMenuW(menu,MF_STRING,16,L"拆出当前页");
+                    if(tabs_.labels.size()>2)AppendMenuW(menu,MF_STRING,17,L"全部拆分");
+                }
+            }
+            if(renameRequest_)AppendMenuW(menu,MF_STRING,7,tabs_.grouped()?L"重命名当前页…":L"重命名…");
+            if(deleteRequest_)AppendMenuW(menu,MF_STRING,8,tabs_.grouped()?L"删除当前页…":L"删除卡片…");
+            if(tabRequest_)AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
             if(sortName_)AppendMenuW(menu,MF_STRING,9,L"按名称排序");
             if(sortType_)AppendMenuW(menu,MF_STRING,10,L"按类型排序");
             if(searchRequest_)AppendMenuW(menu,MF_STRING,11,L"搜索…");
@@ -915,7 +993,15 @@ private:
             else if(selected==11)queueMenuRequest(&PositionProbeCard::searchRequest_);
             else if(selected==12)queueMenuRequest(&PositionProbeCard::settingsRequest_);
             else if(selected==13)queuePinRequest();
-            else if(selected==14)queueMenuRequest(&PositionProbeCard::dockRequest_);
+            else if(selected==DockToggleId||selected==DockLeftId||selected==DockRightId)requestDock(selected);
+            else if(selected==15)queueTabRequest(card_tabs::Command::Create);
+            else if(selected==16)queueTabRequest(card_tabs::Command::Detach);
+            else if(selected==17)queueTabRequest(card_tabs::Command::Dissolve);
+            else if(selected>=TabsTopId&&selected<=TabsRightId)requestTabPosition(selected);
+            else if(selected>=JoinStart&&selected-JoinStart<UINT(choices.size()))
+                queueTabRequest(card_tabs::Command::Merge,choices.at(selected-JoinStart).id);
+            else if(selected>=PageStart&&selected-PageStart<UINT(tabs_.labels.size()))
+                chooseTab(int(selected-PageStart));
             return 0;
         }
         case WM_CLOSE:
@@ -935,13 +1021,111 @@ private:
         }
     }
 
-    void queueMenuRequest(std::function<void()> PositionProbeCard::*request) {
+    static constexpr UINT JoinStart=100,PageStart=200;
+    enum : UINT { TabsTopId=18, TabsLeftId, TabsRightId };
+    enum : UINT { DockToggleId=14, DockLeftId=21, DockRightId=22 };
+    void appendDockMenu(HMENU root)const{
+        if(tabs_.grouped()||!dockRequest_)return;
+        if(dock_)
+            AppendMenuW(root,MF_STRING,DockToggleId,options_.grid?L"切换为快捷方式网格":L"切换为文件列表");
+        // Keep the one-click grid shortcut. A file list can pick an edge
+        // directly, without opening a rail over the other side first.
+        if(!dock_&&options_.grid){
+            AppendMenuW(root,MF_STRING,DockToggleId,L"切换为侧边栏");
+            return;
+        }
+        const auto menu=CreatePopupMenu();if(!menu)return;
+        AppendMenuW(menu,MF_STRING,DockLeftId,L"左侧停靠");
+        AppendMenuW(menu,MF_STRING,DockRightId,L"右侧停靠");
+        if(dock_){
+            const auto edge=aero_dock::edgeFor((workArea_.right-workArea_.left)/ratio_,persistentState().anchorDip.x());
+            if(edge)CheckMenuRadioItem(menu,DockLeftId,DockRightId,edge<0?DockLeftId:DockRightId,MF_BYCOMMAND);
+        }else{
+            AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+            AppendMenuW(menu,MF_STRING,DockToggleId,L"上次位置或自动放置");
+        }
+        if(!AppendMenuW(root,MF_POPUP,reinterpret_cast<UINT_PTR>(menu),dock_?L"侧边栏位置":L"切换为侧边栏"))
+            DestroyMenu(menu);
+    }
+    void requestDock(UINT id){
+        using Placement=aero_dock::Placement;
+        if(tabs_.grouped()||!dockRequest_)return;
+        if(id!=DockToggleId&&id!=DockLeftId&&id!=DockRightId)return;
+        queueMenuRequest(&PositionProbeCard::dockRequest_,id==DockLeftId?Placement::Left:
+                         id==DockRightId?Placement::Right:Placement::Toggle);
+    }
+    void appendTabPosition(HMENU root)const{
+        if(!tabs_.grouped())return;
+        const auto menu=CreatePopupMenu();if(!menu)return;
+        AppendMenuW(menu,MF_STRING,TabsTopId,L"顶部（横向）");
+        AppendMenuW(menu,MF_STRING,TabsLeftId,L"左侧（竖向）");
+        AppendMenuW(menu,MF_STRING,TabsRightId,L"右侧（竖向）");
+        const UINT current=tabs_.position==card_tabs::Position::Left?TabsLeftId:
+            tabs_.position==card_tabs::Position::Right?TabsRightId:TabsTopId;
+        CheckMenuRadioItem(menu,TabsTopId,TabsRightId,current,MF_BYCOMMAND);
+        if(!AppendMenuW(root,MF_POPUP,reinterpret_cast<UINT_PTR>(menu),L"标签位置"))DestroyMenu(menu);
+    }
+    void requestTabPosition(UINT id){
+        using Command=card_tabs::Command;
+        switch(id){
+        case TabsTopId:   queueTabRequest(Command::TabsTop);break;
+        case TabsLeftId:  queueTabRequest(Command::TabsLeft);break;
+        case TabsRightId: queueTabRequest(Command::TabsRight);break;
+        }
+    }
+    static void fillPages(HMENU menu,const card_tabs::Labels& labels,UINT first,int checked){
+        for(int i=0;i<labels.size();++i){
+            // Suppress menu mnemonics in names supplied by the user.
+            const auto text=QString(labels[i].text).replace(u'&',QStringLiteral("&&")).toStdWString();
+            AppendMenuW(menu,MF_STRING|(i==checked?MF_CHECKED:0),first+i,text.c_str());
+        }
+    }
+    static void appendPages(HMENU root,const wchar_t* name,const card_tabs::Labels& labels,UINT first,int checked){
+        const auto sub=CreatePopupMenu();if(!sub)return;
+        fillPages(sub,labels,first,checked);
+        if(!AppendMenuW(root,MF_POPUP,reinterpret_cast<UINT_PTR>(sub),name))DestroyMenu(sub);
+    }
+    void queueTabRequest(card_tabs::Command action,QString id={}){
+        if(!tabRequest_||!window_||inQuit_||tabHidden_)return;
+        QTimer::singleShot(0,&sample_,[this,action,id=std::move(id)]{
+            if(!window_||inQuit_||tabHidden_)return;
+            try{if(auto callback=tabRequest_)callback(action,id);}
+            catch(...){rememberFailure();}
+        });
+    }
+    bool canTurnTab()const{
+        return tabs_.grouped()&&!tabHidden_&&!inMenu_&&!pressed_&&!inQuit_&&!frames_.isActive();
+    }
+    void turnTab(int delta){
+        const int n=int(tabs_.labels.size());
+        if(n>1)chooseTab((tabs_.current+n+delta)%n);
+    }
+    void chooseTab(int i){
+        if(!canTurnTab())return;
+        if(i==card_tabs::More){
+            const auto more=screenRect(tabs_.layout(logicalRect()).more);
+            const auto menu=CreatePopupMenu();if(!menu)return;
+            fillPages(menu,tabs_.labels,PageStart,tabs_.current);
+            inMenu_=true;
+            const auto selected=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTBUTTON,
+                                                 more.left,more.bottom,window_,nullptr);
+            inMenu_=false;DestroyMenu(menu);
+            if(selected<int(PageStart))return;
+            i=int(selected)-int(PageStart);
+        }
+        if(i<0||i>=tabs_.labels.size())return;
+        if(i==tabs_.current){if(isCollapsed())toggleCollapsed();return;}
+        queueTabRequest(card_tabs::Command::Select,tabs_.labels.at(i).id);
+    }
+
+    template<class... Args>
+    void queueMenuRequest(std::function<void(Args...)> PositionProbeCard::*request,Args... args) {
         ++menuQueued_;
-        QTimer::singleShot(0,&sample_,[this,request]{
-            if(!window_||inQuit_)return;
+        QTimer::singleShot(0,&sample_,[this,request,args...]{
+            if(!window_||inQuit_||tabHidden_)return;
             ++menuFired_;
             try {
-                if(const auto callback=this->*request)callback();
+                if(const auto callback=this->*request)callback(args...);
             }catch(...){rememberFailure();}
         });
     }
@@ -959,9 +1143,17 @@ private:
 
     qreal expandedWidthDip() const { return expandedSizeDip_.width(); }
     qreal expandedHeightDip() const { return expandedSizeDip_.height(); }
+    // options_.grid is the content type, not the presentation. A docked
+    // file keeps its filename and drop rules but draws the rail's cells.
+    bool usesTiles() const noexcept {return options_.grid||dock_;}
+    bool usesPocket() const noexcept {return usesTiles()&&!tabs_.grouped();}
     QSize framePixels() const {
-        const int w=options_.grid?qRound((pocketSide_+(expandedWidthDip()-pocketSide_)*phase_)*ratio_):width_;
-        const int h=options_.grid?qRound((pocketSide_+(expandedHeightDip()-pocketSide_)*phase_)*ratio_):
+        const bool pocket=usesPocket();
+        if(pocket&&pocketWidth_<=0.)
+            pocketWidth_=card_tabs::pocketWidth(options_.title.isEmpty()?card_tabs::fallback(options_.grid):options_.title);
+        const qreal mini=std::min(pocketWidth_,qreal(workArea_.right-workArea_.left)/ratio_);
+        const int w=pocket?qRound((mini+(expandedWidthDip()-mini)*phase_)*ratio_):width_;
+        const int h=pocket?qRound((pocketSide_+(expandedHeightDip()-pocketSide_)*phase_)*ratio_):
             qRound((file_card::foldedHeight+(expandedHeightDip()-file_card::foldedHeight)*phase_)*ratio_);
         return QSize(qMax(1,w),qMax(1,h));
     }
@@ -969,6 +1161,7 @@ private:
         const auto shape=framePixels();
         return QRectF(0,0,shape.width()/ratio_,shape.height()/ratio_);
     }
+    QRectF contentRect() const {return tabs_.layout(logicalRect()).body;}
     QPoint foldShift(int visibleWidth) const {
         return QPoint(dock_&&railFromLeft_?0:width_-visibleWidth,0);
     }
@@ -989,11 +1182,15 @@ private:
         // right-anchored expanded origin. Keep the raw pin through fold animation.
         return frameOrigin()-foldShift(framePixels().width());
     }
-    int pageSize() const { return dock_?aero_dock::capacity(logicalRect()):options_.grid?glassGridCapacity(logicalRect()):file_card::rowsVisible(logicalRect(),appearance_); }
+    int capacityIn(const QRectF& body) const {
+        if(dock_)return aero_dock::capacity(body);
+        return options_.grid?glassGridCapacity(body):file_card::rowsVisible(body,appearance_);
+    }
+    int pageSize() const { return capacityIn(contentRect()); }
     int expandedPageSize() const {
-        const auto bounds=QRectF(QPointF(),expandedSizeDip_);
-        if(dock_)return aero_dock::capacity(QRectF(0,0,width_/ratio_,height_/ratio_));
-        return options_.grid?glassGridCapacity(bounds):file_card::rowsVisible(bounds,appearance_);
+        // Use the same pixel-rounded DIP width as painting at fractional DPI.
+        const QRectF expanded(0,0,width_/ratio_,height_/ratio_);
+        return capacityIn(tabs_.layout(expanded).body);
     }
     int maxOffset() const {
         // A folded bar has no list viewport. Keep its scroll range based on
@@ -1004,14 +1201,15 @@ private:
     int nextPage(int step) const {
         return aero_dock::adjacentPage(offset_,int(rows_.size()),expandedPageSize(),step);
     }
-    void railScroll(int next){
+    void scrollToOffset(int next){
         next=std::clamp(next,0,maxOffset());
         if(offset_==next)return;
         resetItemHover();offset_=next;
+        if(!usesTiles())scrollEnd_.start(750);
         notifyGeometry(Scroll);queueHoverPaint();
     }
-    QRectF rowBox(int index) const {
-        const auto bounds=logicalRect();
+    QRectF rowBox(int index) const {return rowBox(index,contentRect());}
+    QRectF rowBox(int index,const QRectF& bounds) const {
         if(dock_)return aero_dock::cell(bounds,index);
         return options_.grid?glassGridTile(bounds,index):file_card::row(bounds,index,appearance_);
     }
@@ -1024,6 +1222,10 @@ private:
         if(dock_)return point.y()<=5.?Top:point.y()>=b.height()-5.?Bottom:0u;
         const bool left=point.x()<=corner,right=point.x()>=b.width()-corner;
         const bool top=point.y()<=corner,bottom=point.y()>=b.height()-corner;
+        // The last rail button can meet the diagonal resize zone on a short
+        // card. Its painted pixels stay clickable; the outer grip stays free.
+        if(bottom&&(left||right)&&tabs_.position!=card_tabs::Position::Top&&
+           tabs_.layout(b).hit(point)!=card_tabs::None)return 0;
         // The physical 2px corner is transparent on rounded glass. A visible
         // diagonal grab at 14 DIP still belongs to the corner resize target.
         if((left||right)&&(top||bottom))
@@ -1036,7 +1238,7 @@ private:
         return mask;
     }
     QRectF foldBox() const { return dock_&&isExpanded()?aero_dock::fold(logicalRect()):glassFoldButton(logicalRect()); }
-    QRectF pinBox() const {return dock_&&isExpanded()?aero_dock::pin(logicalRect()):glassPinButton(logicalRect(),options_.grid&&isCollapsed());}
+    QRectF pinBox() const {return dock_&&isExpanded()?aero_dock::pin(logicalRect()):glassPinButton(logicalRect(),usesPocket()&&isCollapsed());}
     void queuePinRequest(){
         if(pinPending_||!pinRequest_||!window_||inQuit_)return;
         pinPending_=true;const bool value=!pinned_;const auto revision=pinRevision_,token=++pinToken_;
@@ -1065,16 +1267,18 @@ private:
     }
     int atPosition(QPointF p) const {
         if(!isExpanded())return -1;
-        const int capacity=pageSize();
+        const auto body=contentRect();
+        if(!body.contains(p))return -1;
+        const int capacity=capacityIn(body);
         for(int i=0;i<capacity&&offset_+i<rows_.size();++i){
-            auto box=rowBox(i);
-            if(!options_.grid)box.adjust(0,1,0,-1);
+            auto box=rowBox(i,body);
+            if(!usesTiles())box.adjust(0,1,0,-1);
             if(box.contains(p))return offset_+i;
         }
         return -1;
     }
     void resetItemHover() {
-        hotIndex_=-1;hotAmount_=1.;hoverStep_.stop();tipDelay_.stop();
+        hotIndex_=-1;hotAmount_=1.;tabs_.hot=card_tabs::None;titleHover_=false;hoverStep_.stop();tipDelay_.stop();
         pocketPinFade_=0.;
         if(!shownTip_.isEmpty()){
             if(QToolTip::isVisible()&&QToolTip::text()==shownTip_)QToolTip::hideText();
@@ -1082,7 +1286,15 @@ private:
         }
     }
     void trackItemHover(QPointF pt) {
-        if(!isExpanded()||pressed_||inQuit_||frames_.isActive()||!window_)return;
+        if(pressed_||inQuit_||frames_.isActive()||!window_||tabHidden_)return;
+        const int tab=tabs_.layout(logicalRect()).hit(pt);
+        const bool title=!tabs_.grouped()&&isCollapsed()&&!pinBox().contains(pt);
+        if(tab!=tabs_.hot||title!=titleHover_){
+            resetItemHover();tabs_.hot=tab;titleHover_=title;
+            if(title||tab!=card_tabs::None)tipDelay_.start(460);
+            queueHoverPaint();
+        }
+        if(!isExpanded()||tab!=card_tabs::None||title)return;
         // Most native mouse messages stay inside the same item. No relayout,
         // icon loading, or full surface refresh for that case.
         if(hotIndex_>=offset_&&hotIndex_<rows_.size()&&rowBox(hotIndex_-offset_).contains(pt))return;
@@ -1090,7 +1302,7 @@ private:
         if(index==hotIndex_)return;
         resetItemHover();hotIndex_=index;
         if(index>=0){
-            if(options_.grid&&animate_&&qint64(width_)*height_<=1600000){
+            if(usesTiles()&&animate_&&qint64(width_)*height_<=1600000){
                 hotAmount_=.36;hoverStep_.start(35);
             }
             tipDelay_.start(520);
@@ -1098,16 +1310,26 @@ private:
         queueHoverPaint();
     }
     void showLongName() {
-        if(!window_||!hover_||pressed_||inMenu_||inQuit_||!isExpanded()||
+        if(!window_||!hover_||pressed_||inMenu_||inQuit_||tabHidden_)return;
+        if(titleHover_||tabs_.hot!=card_tabs::None){
+            QString label;
+            if(titleHover_)label=displayTitle().isEmpty()?card_tabs::fallback(options_.grid):displayTitle();
+            else if(tabs_.hot==card_tabs::More)label=QStringLiteral("全部标签页");
+            else if(tabs_.hot>=0&&tabs_.hot<tabs_.labels.size())label=tabs_.labels.at(tabs_.hot).text;
+            if(label.isEmpty())return;
+            shownTip_=QStringLiteral("<qt>")+label.toHtmlEscaped()+QStringLiteral("</qt>");
+            QToolTip::showText(QCursor::pos(),shownTip_,nullptr,QRect(),4000);return;
+        }
+        if(!isExpanded()||
            hotIndex_<offset_||hotIndex_>=rows_.size())return;
         POINT pt{};
         if(!GetCursorPos(&pt)||WindowFromPoint(pt)!=window_||!ScreenToClient(window_,&pt)||
            atPosition(QPointF(pt.x/ratio_,pt.y/ratio_))!=hotIndex_)return;
         const auto text=titleFor(rows_.at(hotIndex_));
         if(text.isEmpty())return;
-        const auto b=logicalRect();const auto item=hotIndex_-offset_;
-        if(options_.grid) {
-            const auto font=dock_?aero_dock::railFont():card_visual::labelFont();
+        const auto b=contentRect();const auto item=hotIndex_-offset_;
+        if(usesTiles()) {
+            const auto font=dock_?aero_dock::railFont(options_.grid?0:appearance_.fileFontSize):card_visual::labelFont();
             const auto width=(dock_?aero_dock::label(b,item):glassGridLabel(b,item)).width()-2;
             const bool fits=dock_?card_text::advance(text,font)<=width:
                                   card_visual::twoLines(text,font,width).size()<2;
@@ -1140,7 +1362,7 @@ private:
         SHFILEINFOW result{};
         QImage image;
         if(SHGetFileInfoW(wide.c_str(),0,&result,sizeof result,
-                          SHGFI_ICON|(options_.grid?SHGFI_LARGEICON:SHGFI_SMALLICON))&&result.hIcon){
+                          SHGFI_ICON|(usesTiles()?SHGFI_LARGEICON:SHGFI_SMALLICON))&&result.hIcon){
             image=QImage::fromHICON(result.hIcon);
             DestroyIcon(result.hIcon);
         }
@@ -1487,8 +1709,18 @@ private:
             const auto box=screenRect(aero_dock::pageButton(logicalRect(),direction));
             const bool turn=commit&&!moved_&&dock_&&isExpanded()&&PtInRect(&box,p);
             pressPage_=0;pressed_=moved_=false;sample_.stop();releaseOwnCapture();
-            if(turn)railScroll(nextPage(direction));
+            if(turn)scrollToOffset(nextPage(direction));
             queueHoverPaint();
+            return;
+        }
+        if(tabs_.pressed!=card_tabs::None){
+            const int index=tabs_.pressed;
+            const auto box=screenRect(tabs_.layout(logicalRect()).box(index));
+            const bool clicked=commit&&!moved_&&PtInRect(&box,p);
+            tabs_.pressed=card_tabs::None;pressed_=moved_=pressMove_=false;
+            if(!commit)movePending_=false;
+            sample_.stop();releaseOwnCapture();queueHoverPaint();
+            if(clicked)chooseTab(index);
             return;
         }
         const bool railMove=dock_&&moved_&&pressMove_;
@@ -1661,7 +1893,7 @@ private:
 
     void render() {
         if(!window_) return;
-        if(presentationDepth_||presentationDeferred_){presentationPending_=true;return;}
+        if(presentationDepth_||presentationDeferred_||tabHidden_){presentationPending_=true;return;}
         presentationPending_=false;
         if(!frames_.isActive()&&phase_!=targetPhase_&&retryableFrameFailure()){
             // A rejected animation frame stopped the timer between endpoints.
@@ -1686,11 +1918,11 @@ private:
             const int capacity=pageSize();
             for(int i=0;i<capacity&&offset_+i<rows_.size();++i){
                 const auto& key=rows_.at(offset_+i);
-                const int index=options_.grid?i:offset_+i;
+                const int index=usesTiles()?i:offset_+i;
                 if(selectedKeys_.contains(key))selection.insert(index);
                 if(pressing&&key==pressedPath_)pressedIndex=index;
             }
-            if (options_.grid){
+            if (usesTiles()){
                 QStringList labels;
                 const int iconSampleCount=std::max(4,capacity);
                 for(int i=0;i<iconSampleCount&&offset_+i<rows_.size();++i){
@@ -1700,16 +1932,16 @@ private:
                 const int hot=pressed_||hotIndex_<offset_?-1:hotIndex_-offset_;
                 if(dock_)aero_dock::paint(painter,logicalRect(),phase_,hover_,icons,labels,appearance_,
                                   pinned_,pinPending_,hot,int(rows_.size()),hotAmount_,pressedIndex,
-                                  pocketPinFade_,selection,int(selectedKeys_.size()),offset_,pressPage_,railFromLeft_);
+                                  pocketPinFade_,selection,int(selectedKeys_.size()),offset_,pressPage_,!options_.grid,displayTitle());
                 else drawGlassCard(painter,logicalRect(),phase_,hover_,icons,labels,displayTitle(),appearance_,
                               pinned_,pinPending_,hot,int(rows_.size()),hotAmount_,pressedIndex,pressing,pocketPinFade_,
-                              selection,int(selectedKeys_.size()));
+                              selection,int(selectedKeys_.size()),&tabs_);
             } else {
                 file_card::drawRows(painter,logicalRect(),phase_,hover_||scrollEnd_.isActive(),displayTitle(),int(rows_.size()),
                                     [this](int i){return displayLabel(rows_.at(i));},
                                     [this](int i){return imageFor(rows_.at(i));},
                                     offset_,-1,appearance_,pinned_,pinPending_,pressed_?-1:hotIndex_,
-                                    selection,pressedIndex,int(selectedKeys_.size()));
+                                    selection,pressedIndex,int(selectedKeys_.size()),&tabs_);
             }
             if(dropHighlight_ || (isExpanded() && reorderPreview_>=offset_ &&
                reorderPreview_<offset_+pageSize() && reorderPreview_<rows_.size())){
@@ -1792,6 +2024,9 @@ private:
             if(IsWindow(w))DestroyWindow(w);
             window_=nullptr;
         }
+        releaseSurface();
+    }
+    void releaseSurface() noexcept {
         if(dc_&&oldBitmap_&&oldBitmap_!=HGDI_ERROR)SelectObject(dc_,oldBitmap_);
         if(dib_)DeleteObject(dib_);
         if(dc_)DeleteDC(dc_);

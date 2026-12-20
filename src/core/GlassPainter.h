@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "CardVisualStyle.h"
+#include "TabStrip.h"
 #include <QImage>
 #include <QLinearGradient>
 #include <QPainter>
@@ -61,13 +62,20 @@ inline void glassDrawHeaderTitle(QPainter& p,const QRectF& box,const QString& ti
 }
 inline void glassDrawHeader(QPainter& p,const QRectF& bounds,card_visual::Symbol type,
                             const QString& title,int count,bool folded,bool pinned,bool pending,
-                            const card_appearance::Settings& a,int selectedCount=0) {
+                            const card_appearance::Settings& a,int selectedCount=0,const card_tabs::Strip* strip=nullptr) {
     p.save();
     const auto fg=card_visual::foreground(a);
-    card_visual::symbol(p,type,glassHeaderIconBox(bounds),fg);
-    p.setFont(card_visual::titleFont());
-    glassDrawHeaderTitle(p,glassHeaderTitleBox(bounds),title,a);
-    if(bounds.width()>=242.&&count>=0){
+    const bool grouped=strip&&strip->grouped();
+    const auto tabs=grouped?strip->layout(bounds):card_tabs::Layout{};
+    if(grouped)strip->paint(p,bounds,fg);
+    if(!grouped||tabs.vertical()){
+        card_visual::symbol(p,type,glassHeaderIconBox(bounds),fg);
+        p.setFont(card_visual::titleFont());
+        const auto label=tabs.vertical()||(folded&&title.isEmpty())
+            ?card_tabs::fallback(type==card_visual::Symbol::Grid):title;
+        glassDrawHeaderTitle(p,glassHeaderTitleBox(bounds),label,a);
+    }
+    if((grouped?tabs.showCount:bounds.width()>=242.)&&count>=0){
         const bool multi=selectedCount>1;
         auto font=card_visual::countFont();
         if(multi){font.setWeight(QFont::DemiBold);font.setPixelSize(12);}
@@ -179,7 +187,8 @@ inline void drawGlassCard(QPainter &p, const QRectF &bounds, qreal phase,
                           bool pinned=false,bool pinPending=false,
                           int hotIndex=-1,int total=-1,qreal hotAmount=1.,
                           int selectedIndex=-1,bool pressing=false,qreal pocketPinFade=0.,
-                          const QSet<int>& selection={},int selectedCount=0)
+                          const QSet<int>& selection={},int selectedCount=0,
+                          const card_tabs::Strip* strip=nullptr)
 {
     using namespace ac_glass_detail;
     if (bounds.width() < 4.0 || bounds.height() < 4.0)
@@ -193,37 +202,46 @@ inline void drawGlassCard(QPainter &p, const QRectF &bounds, qreal phase,
     const qreal corner=14.5+5.5*phase;
     const QPainterPath silhouette=card_visual::pane(p,bounds,corner,phase,appearance);
 
-    // The compact preview remains at its top-right anchor during the transition.
-    const qreal miniOpacity=1.-smooth(.08,.40,phase);
+    const bool grouped=strip&&strip->grouped();
+    if(grouped){
+        p.save();p.setClipPath(silhouette,Qt::IntersectClip);
+        glassDrawHeader(p,bounds,card_visual::Symbol::Grid,title,total,phase<.54,
+                        pinned,pinPending,appearance,selectedCount,strip);
+        p.restore();
+    }
+    const qreal miniOpacity=grouped?0.:1.-smooth(.08,.40,phase);
     if(miniOpacity>.001){
         p.save();
         p.setOpacity(miniOpacity);
         p.setClipPath(silhouette,Qt::IntersectClip);
-        const auto center=phase<=.001?bounds.center():QPointF(bounds.right()-28.,bounds.top()+28.);
+        const auto center=QPointF(bounds.left()+28.,bounds.top()+28.);
         drawPocketContents(p,center,icons,appearance);
+        p.setFont(card_tabs::pocketFont());
+        glassDrawHeaderTitle(p,card_tabs::pocketText(bounds),title.isEmpty()?card_tabs::fallback(true):title,appearance);
         p.restore();
     }
 
     const qreal gridOpacity = smooth(0.30, 0.91, phase);
     if (gridOpacity > 0.001) {
+        const auto body=grouped?strip->layout(bounds).body:bounds;
         const qreal glyph = glassGridGlyphSize;
         p.save();
         p.setOpacity(gridOpacity);
         p.setClipPath(silhouette, Qt::IntersectClip);
-        glassDrawHeader(p,bounds,card_visual::Symbol::Grid,title,
+        if(!grouped)glassDrawHeader(p,bounds,card_visual::Symbol::Grid,title,
                         total<0?int(icons.size()):total,false,pinned,pinPending,appearance,selectedCount);
         const auto ink=card_visual::foreground(appearance);
         p.setFont(card_visual::labelFont());
-        for (qsizetype i = 0; i < qMin<qsizetype>(glassGridCapacity(bounds), icons.size()); ++i) {
-            const auto tile=glassGridIconTile(bounds,int(i));
-            const auto label=glassGridLabel(bounds,int(i));
+        for (qsizetype i = 0; i < qMin<qsizetype>(glassGridCapacity(body), icons.size()); ++i) {
+            const auto tile=glassGridIconTile(body,int(i));
+            const auto label=glassGridLabel(body,int(i));
             const auto lines=i<labels.size()
                 ?card_visual::twoLines(labels.at(i),p.font(),label.width()-1):QStringList{};
             const qreal hot=hover&&hotIndex==i?qBound(0.,hotAmount,1.):0.;
             const bool selected=i==selectedIndex||selection.contains(int(i));
             if(hot>0.||selected){
                 // Stop just below the final line. The fixed hit grid never reflows.
-                auto area=glassGridTile(bounds,int(i));
+                auto area=glassGridTile(body,int(i));
                 area.setTop(tile.top()-1.);
                 area.setBottom(lines.isEmpty()?tile.bottom()+1.:label.top()+17.*lines.size()+2.);
                 card_visual::shortcutHighlight(p,area,ink,hot,selected,pressing&&i==selectedIndex);
@@ -241,7 +259,7 @@ inline void drawGlassCard(QPainter &p, const QRectF &bounds, qreal phase,
         p.restore();
     }
 
-    if(phase<=.001&&(hover||pinned||pinPending||pocketPinFade>0.))
+    if(!grouped&&phase<=.001&&(hover||pinned||pinPending||pocketPinFade>0.))
         drawPocketPin(p,bounds,pinned,pinPending,hover?1.:pocketPinFade,appearance);
     p.restore();
 }
