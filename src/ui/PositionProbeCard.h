@@ -522,7 +522,9 @@ public:
         itemDetails_.removeIf([&](QHash<QString,ItemDetails>::iterator it){return !live.contains(it.key());});
         originalIcons_.removeIf([&](QHash<QString,QImage>::iterator it){return !live.contains(it.key());});
         rows_=paths;
-        offset_=std::clamp(offset_,0,maxOffset());
+        // At the start of a page zero is always valid. Don't measure a
+        // list viewport for hidden pages just to clamp zero back to zero.
+        offset_=offset_>0?std::min(offset_,maxOffset()):0;
         render();
     }
     // Complete the same close path as the button or native window close. The
@@ -1149,10 +1151,12 @@ private:
     bool usesPocket() const noexcept {return usesTiles()&&!tabs_.grouped();}
     QSize framePixels() const {
         const bool pocket=usesPocket();
-        if(pocket&&pocketWidth_<=0.)
+        // A fully open window has no pocket contribution. During deferred
+        // startup it may even become a grouped tab before the first paint.
+        if(pocket&&phase_!=1.0&&pocketWidth_<=0.)
             pocketWidth_=card_tabs::pocketWidth(options_.title.isEmpty()?card_tabs::fallback(options_.grid):options_.title);
         const qreal mini=std::min(pocketWidth_,qreal(workArea_.right-workArea_.left)/ratio_);
-        const int w=pocket?qRound((mini+(expandedWidthDip()-mini)*phase_)*ratio_):width_;
+        const int w=pocket?qRound((phase_==1.0?expandedWidthDip():mini+(expandedWidthDip()-mini)*phase_)*ratio_):width_;
         const int h=pocket?qRound((pocketSide_+(expandedHeightDip()-pocketSide_)*phase_)*ratio_):
             qRound((file_card::foldedHeight+(expandedHeightDip()-file_card::foldedHeight)*phase_)*ratio_);
         return QSize(qMax(1,w),qMax(1,h));

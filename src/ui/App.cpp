@@ -108,11 +108,18 @@ class App final:public QObject {
  std::set<std::string> pendingDropPixels_;
  QJsonArray operations_;QString status_=QStringLiteral("connecting"),error_;
  bool allowDestroy_=false,closeRequested_=false,restoring_=false,restoreVerified_=false,stopping_=false,hydrating_=false,refreshing_=false;
+ std::shared_ptr<std::atomic_bool> resyncCancel_;
+ bool desktopPaused_=false,wakeQueued_=false,endDeferred_=false,retryWaiting_=false;
+ QJsonObject timingReport_;
+ QJsonArray syncEvents_;
+ int recoveries_=0;
+ qint64 recoveryWindow_=0;
  bool operationFailed_=false,reconcileBusy_=false,reconciled_=false;
  quint64 operationCount_=0;
  qint64 geometryCloseDeadline_=0;
  qint64 restoreBusyDeadline_=0,actionBusyDeadline_=0;quint64 actionBusySerial_=0;
  std::vector<std::string>hydrate_;QJsonObject startup_;
+ qint64 uiSetupMs_=0,tabMetricsMs_=0;
  QJsonArray editTrace_;
  void traceEdit(QString step){if(editTrace_.size()>=24)editTrace_.removeFirst();auto h=editDialog_?reinterpret_cast<HWND>(editDialog_->winId()):nullptr;RECT r{};if(h)GetWindowRect(h,&r);editTrace_.append(QJsonObject{{"step",step},{"ms",clock_.elapsed()},{"mutable",mutableNow()},{"visible",editDialog_&&editDialog_->isVisible()},{"panel",QString::number(quintptr(h))},{"bounds",rect(r)}});}
  #include "MemoApp.inc"
@@ -171,7 +178,7 @@ class App final:public QObject {
   if(!detail.isEmpty())msg->setDetailedText(detail);
   msg->setAttribute(Qt::WA_DeleteOnClose);msg->show();return false;
  }
- bool modelReady(bool duringRefresh=false)const{return model_&&model_->canMutate()&&!hydrating_&&(duringRefresh||!refreshing_)&&!closeRequested_&&!restoring_&&!stopping_;}
+ bool modelReady(bool duringRefresh=false)const{return !desktopPaused_&&!resyncCancel_&&model_&&model_->canMutate()&&!hydrating_&&(duringRefresh||!refreshing_)&&!closeRequested_&&!restoring_&&!stopping_;}
  bool mutableNow()const{return !deletion_&&modelReady();}
  bool editReady(EditContext context){
   captureGeometry();return mutableNow()&&pendingGeometry_.empty()&&model_->editAllowed(context);
@@ -275,6 +282,7 @@ class App final:public QObject {
   tray_->setReminderClickHandler([this]{locateMemoNotice();});
   startWidgets();
   if(memo_&&memo_->ready()&&!memoClosing_){memo_->setNotificationsPaused(false);memoScheduler_->start();}
+  startup_["trayReadyMs"]=processInit_+clock_.elapsed();
  }
  QJsonObject productivityDiagnostics()const{
   auto* icon=tray_?tray_->findChild<QSystemTrayIcon*>():nullptr;const auto r=icon?icon->geometry():QRect();
@@ -471,7 +479,7 @@ class App final:public QObject {
        worker_->publishBatch(keys,points,serial);
       });
       for(std::size_t i=0;i<action.batch.size();++i){
-       const auto& key=action.batch[i];auto& e=inventory_.entries.at(key);e.visible=leaving;
+       const auto& key=action.batch[i];auto& e=inventory_.entries.at(key);e.visible=leaving;e.held=!leaving;
        if(leaving){
         e.position=r.receipt.placements.at(i).actual;
         inventory_.visible.insert(key);pendingDropPixels_.erase(key);
@@ -482,9 +490,11 @@ class App final:public QObject {
        }
       }
      }else{
+      const bool leaving=action.kind==ActionKind::Leave;
+      work([this,key=action.id,leaving,point=r.receipt.actual]{worker_->publishOne(key,leaving,point);});
       auto e=inventory_.entries.find(action.id);
       if(e!=inventory_.entries.end()){
-       e->second.visible=action.kind==ActionKind::Leave;
+       e->second.visible=leaving;e->second.held=!leaving;
        if(e->second.visible){
         e->second.position=r.receipt.actual;inventory_.visible.insert(action.id);
         pendingDropPixels_.erase(action.id);
@@ -719,10 +729,12 @@ class App final:public QObject {
     {"inventoryReadyMs",inventoryReady_},{"requested",startup_["requested"].toInt()},
     {"desktopMs",startup_["nativeMs"].toInteger()},{"firstCardsMs",startup_["firstCardsMs"].toInteger()},
     {"interactiveMs",startup_["interactiveMs"].toInteger()},{"iconPassCompleteMs",done},
+    {"cardSetupMs",uiSetupMs_},{"tabMetricsMs",tabMetricsMs_},
+    {"presentationMs",startup_["presentationMs"].toInteger()},{"trayReadyMs",startup_["trayReadyMs"].toInteger()},
     {"iconWorkMs",stats.elapsed},{"cacheHits",stats.hits},{"decoded",stats.decoded},
     {"unavailable",missing},{"cacheSaved",stats.saved}};
-   const auto file=sidecarBase_+QStringLiteral(".startup.json");
-   work([file,timing]{if(!QFileInfo(file).isSymLink())jsonSave(file,timing);});
+   timingReport_=timing;
+   saveSummary();
   }
   if(search_&&search_->isVisible())updateSearch();
   telemetry();
@@ -808,6 +820,7 @@ class App final:public QObject {
    if(!identityEqual(inventory_.identity,r.identity)||!r.receipt.complete||!r.receipt.success||!r.receipt.targetHidden||!r.receipt.othersUnchanged||h.hidden!=h.requested||(h.requested&&!r.receipt.token)){
     status_=QStringLiteral("hydration-failed");error_=QStringLiteral("Saved references kept; batch hydration failed readback");operationFailed_=true;hydrating_=false;requestClose();return;
    }
+   const auto presentStarted=clock_.elapsed();
    inventory_=std::move(h.inventory);hydrating_=false;
    if(closeRequested_){idle();return;}
    status_=QStringLiteral("applying-layout");render();
@@ -825,12 +838,143 @@ class App final:public QObject {
    }
    startup_["presentations"]=presentations;startup_["totalMs"]=clock_.elapsed();
    startup_["firstCardsMs"]=processInit_+clock_.elapsed();
+   startup_["presentationMs"]=clock_.elapsed()-presentStarted;
    status_=QStringLiteral("ready");setupTray();renderMemo();
    startup_["interactiveMs"]=processInit_+clock_.elapsed();
    if(closeRequested_){idle();return;}
    if(h.pendingIcons){initialIconFailures_=h.iconStats.unavailable;telemetry();awaitStartupIcons();}
    else finishStartupIcons(h.iconStats);
   });},leading);});
+  // Resolve the first visible tab's font on the GUI thread during the
+  // desktop batch, without creating windows or accepting unverified data.
+  if(!closeRequested_&&!hydrate_.empty()&&!loaded_.layout.groups.empty()){
+   const auto before=clock_.elapsed();
+   const auto* page=card_tabs::find(loaded_.layout,loaded_.layout.groups.front().active);
+   if(page){
+    const auto label=page->name.trimmed().isEmpty()?card_tabs::fallback(page->kind==u"grid"):page->name;
+    (void)card_text::advance(label,card_tabs::labelFont());
+   }
+   tabMetricsMs_=clock_.elapsed()-before;
+  }
+ }
+ // Use the existing bounded local summary. Numeric counts and fixed
+ // event labels only; no item identifiers, filenames, or memo contents.
+ void saveSummary(){
+  if(sidecarBase_.isEmpty()||timingReport_.isEmpty()||stopping_)return;
+  if(!syncEvents_.isEmpty())timingReport_["desktopSync"]=syncEvents_;
+  const auto file=sidecarBase_+QStringLiteral(".startup.json");
+  work([file,timing=timingReport_]{if(!QFileInfo(file).isSymLink())jsonSave(file,timing);});
+ }
+ void syncEvent(const char* name,int count=0,int skipped=0){
+  if(sidecarBase_.isEmpty())return;
+  if(syncEvents_.size()>=10)syncEvents_.removeFirst();
+  syncEvents_.append(QJsonObject{{"event",QString::fromLatin1(name)},{"ms",clock_.elapsed()},
+                                {"count",count},{"skipped",skipped}});
+  saveSummary();
+ }
+ void desktopWoke(){
+  // Windows can deliver both resume notifications to several top-level
+  // windows. Schedule only one read, after the burst, on the existing STA.
+  if(wakeQueued_||closeRequested_||memoClosing_||stopping_||desktopPaused_)return;
+  wakeQueued_=true;
+  QTimer::singleShot(420,this,[this]{
+   wakeQueued_=false;
+   if(!model_||closeRequested_||memoClosing_||stopping_||restoring_||desktopPaused_||
+      model_->blocked()||model_->closing()||resyncCancel_)return;
+   const auto view=inventory_.identity;
+   syncEvent("wake");
+   work([this,view]{worker_->reviewEnd(view);});
+  });
+ }
+ // A terminal receipt while the UI is live is different from a requested
+ // exit. Keep the existing cards, current membership and memo scheduler.
+ // Never renew during an edit, an unresolved native action or shutdown.
+ void suspendDesktop(const QString& reason){
+  desktopPaused_=true;status_=QStringLiteral("desktop-paused");error_=reason;
+  // Categorical values only: exceptions can contain a path.
+  if(reason==u"SESSION_UNSTABLE")syncEvent("rate-limited");
+  else if(reason==u"RESUME_CONNECT")syncEvent("connect-failed");
+  else if(reason==u"RESUME_VIEW_CHANGED"||reason==u"SESSION_RESULT_MISMATCH")syncEvent("view-changed");
+  else if(reason==u"RESUME_BATCH_NOT_VERIFIED")syncEvent("batch-unverified");
+  else syncEvent("paused");
+  telemetry();
+  if(!closeRequested_&&!memoClosing_){
+   auto* msg=new QMessageBox(QMessageBox::Warning,QStringLiteral("AeroNest · 桌面同步已暂停"),
+     QStringLiteral("卡片和原文件已保留。请从托盘正常退出 AeroNest 后重新打开。"),QMessageBox::Ok);
+   msg->setAttribute(Qt::WA_DeleteOnClose);msg->setWindowModality(Qt::NonModal);msg->show();
+  }
+ }
+ void sessionEnded(native_v3::Identity view,bool verified){
+  if(!model_||!identityEqual(view,inventory_.identity)||closeRequested_||resyncCancel_||
+     stopping_||restoring_||desktopPaused_||model_->blocked()||model_->closing()||endDeferred_)return;
+  if(memoClosing_||!mutableNow()||refreshDrop_||(editDialog_&&editDialog_->isVisible())||
+     (appearanceDialog_&&appearanceDialog_->isVisible())){
+   endDeferred_=true;
+   QTimer::singleShot(350,this,[this,view,verified]{endDeferred_=false;sessionEnded(view,verified);});
+   return;
+  }
+  syncEvent(verified?"verified":"unverified");
+  if(!verified){suspendDesktop(QStringLiteral("SESSION_END_UNVERIFIED"));return;}
+  // Allow two independent recoveries in a minute, not a permanent loop of
+  // native refreshes in an unsupported or unstable desktop environment.
+  const auto now=clock_.elapsed();
+  if(now-recoveryWindow_>=60000){recoveryWindow_=now;recoveries_=0;}
+  if(recoveries_>=2){suspendDesktop(QStringLiteral("SESSION_UNSTABLE"));return;}
+  ++recoveries_;
+  resyncCancel_=std::make_shared<std::atomic_bool>(false);
+  model_->invalidateEdits();status_=QStringLiteral("desktop-resync");telemetry();
+  readForResume(view,resyncCancel_,0);
+ }
+ void readForResume(native_v3::Identity view,std::shared_ptr<std::atomic_bool> cancel,int attempt){
+  if(resyncCancel_!=cancel)return;
+  retryWaiting_=false;
+  if(cancel->load()||closeRequested_||memoClosing_||stopping_||restoring_||
+     !model_||!model_->canMutate()||!identityEqual(view,inventory_.identity)){
+   resyncCancel_.reset();idle();return;
+  }
+  std::set<std::string> members;
+  for(const auto& row:model_->state().rows)members.insert(row.second.begin(),row.second.end());
+  work([this,view,cancel,attempt,members=std::move(members)]{
+   worker_->resumeSession(view,args_.bridge,args_.sha,members,*cancel,[this,view,cancel,attempt](Resync update){
+    gui([this,view,cancel,attempt,update=std::move(update)]()mutable{
+     if(resyncCancel_!=cancel)return;
+     if(update.retryScan&&!update.adopted&&!update.uncertain&&!cancel->load()&&attempt<2){
+      // Keep the same edit fence and recovery budget. Never repeat a sent
+      // request. Returning to the event loop lets Quit cancel the wait.
+      retryWaiting_=true;syncEvent("read-again",attempt+1,update.skipped);
+      QTimer::singleShot(attempt==0?280:850,this,[this,view,cancel,attempt]{
+       readForResume(view,cancel,attempt+1);
+      });
+      return;
+     }
+     resyncCancel_.reset();
+     auto& r=update.result;
+     event(QStringLiteral("desktop-resync"),r);
+     const bool changed=update.adopted&&presentationChanged(inventory_,update.inventory,model_->state());
+     if(update.adopted){
+      if(!identityEqual(view,inventory_.identity)||!identityEqual(r.identity,update.inventory.identity)||
+         !model_->renewView(view,r.identity)){
+       suspendDesktop(QStringLiteral("SESSION_RESULT_MISMATCH"));return;
+      }
+      inventory_=std::move(update.inventory);
+     }
+     if(update.uncertain){
+      syncEvent("uncertain");
+      status_=QStringLiteral("uncertain-native-state");operationFailed_=true;
+      model_->startClosing();reconcileTimer_.start();telemetry();return;
+     }
+     if(closeRequested_||memoClosing_||stopping_){idle();return;}
+     if(!update.ok){suspendDesktop(r.error);return;}
+     model_->inventory(ids(inventory_));
+     if(error_==u"SESSION_ALREADY_ENDED"||error_==u"SESSION_ENDED_DURING_SCAN")error_.clear();
+     status_=QStringLiteral("ready");
+     syncEvent("resumed",update.hidden,update.skipped);
+     if(update.skipped)dropNotice(QStringLiteral("部分项目当前不可见或已更换，未自动收回。"));
+     if(changed)render();
+     idle();
+    });
+   },attempt<2);
+  });
  }
  void refreshInventory(std::function<void(bool)>done={}){
   if(!mutableNow()){if(done)done(false);return;}
@@ -852,7 +996,7 @@ class App final:public QObject {
   if(refreshDrop_)gui([this,read=std::move(read)]()mutable{work(std::move(read));});
   else work(std::move(read));
  }
- void idle(){telemetry();if(closeRequested_&&!exitNeedsRetry_&&!restoring_&&model_&&!model_->busy()&&!hydrating_&&!refreshing_){
+ void idle(){telemetry();if(!resyncCancel_&&closeRequested_&&!exitNeedsRetry_&&!restoring_&&model_&&!model_->busy()&&!hydrating_&&!refreshing_){
    if(memo_&&!memoFlushedForNativeClose_)return;
    if(model_->blocked()&&!reconciled_){status_=QStringLiteral("close-await-native-reconciliation");error_=QStringLiteral("An earlier command is uncertain; no RestoreAll or Stop is dispatched over its request");resumeMemoAfterNativeCloseFailure();writeResult(false);telemetry();return;}
    captureGeometry();
@@ -867,6 +1011,10 @@ class App final:public QObject {
    restore();
   }}
  void requestClose(){
+  if(resyncCancel_){
+   resyncCancel_->store(true);
+   if(retryWaiting_){retryWaiting_=false;resyncCancel_.reset();}
+  }
   if(allowDestroy_||stopping_||restoring_||memoClosing_)return;
   exitUi_.begin(tray_.get());
   if(memo_){prepareMemoClose();return;}
@@ -1040,7 +1188,11 @@ public:
   initWidgets();
   for(const auto& c:loaded_.layout.cards)for(const auto& item:loaded_.membership.rows.at(c.id.toStdString()))hydrate_.push_back(item);
   setupMemo();
-  worker_=new Worker;worker_->moveToThread(&thread_);connect(&thread_,&QThread::finished,worker_,&QObject::deleteLater);thread_.start();
+  worker_=new Worker;
+  worker_->observeEnd([this](native_v3::Identity view,bool verified){
+   gui([this,view,verified]{sessionEnded(view,verified);});
+  });
+  worker_->moveToThread(&thread_);connect(&thread_,&QThread::finished,worker_,&QObject::deleteLater);thread_.start();
   // Responsiveness sampling is for explicit reports, not the tray's idle loop.
   if(!args_.ready.isEmpty()||!args_.result.isEmpty()){
    pulseTimer_.setInterval(20);connect(&pulseTimer_,&QTimer::timeout,this,[this]{const auto now=clock_.elapsed();if(lastPulse_)maxPulseGap_=qMax(maxPulseGap_,now-lastPulse_);lastPulse_=now;});pulseTimer_.start();
@@ -1087,6 +1239,7 @@ public:
    arrangeInitialCards(reinterpret_cast<HWND>(inventory_.identity.window));
    model_=std::make_unique<Model>(GetTickCount64()+1,inventory_.identity,loaded_,ids(inventory_),args_.config,Point{snap?inventory_.spacing.x:0,snap?inventory_.spacing.y:0});
    hydrating_=true;try{createCards();}catch(...){hydrating_=false;error_=QStringLiteral("卡片窗口初始化失败。");operationFailed_=true;requestClose();return;}
+   uiSetupMs_=processInit_+clock_.elapsed()-inventoryReady_;
    status_=QStringLiteral("hydrating");hydrateSaved();
   });};worker_->initialize(args_.bridge,args_.sha,done,hydrate_);});
  }
@@ -1106,11 +1259,11 @@ static qint64 beforeMainMs(){
 }
 int main(int argc,char**argv){
  const auto beforeMain=beforeMainMs();QElapsedTimer mainTimer;mainTimer.start();
- QApplication app(argc,argv);app.setQuitOnLastWindowClosed(false);app.setApplicationName(QStringLiteral("AeroNest"));app.setApplicationVersion(QStringLiteral("0.8.6"));
+ QApplication app(argc,argv);app.setQuitOnLastWindowClosed(false);app.setApplicationName(QStringLiteral("AeroNest"));app.setApplicationVersion(QStringLiteral("0.8.9"));
  try{
   const QStringList a=app.arguments();v3ui::Arguments args;QString check;
   for(int i=1;i<a.size();i++){
-   if(a[i]==u"--version"){fprintf(stdout,"AeroNest 0.8.6 (Windows x64)\n");return 0;}
+   if(a[i]==u"--version"){fprintf(stdout,"AeroNest 0.8.9 (Windows x64)\n");return 0;}
    if(a[i]==u"--help"){fprintf(stdout,"AeroNest [--config ABSOLUTE_JSON] [--self-check ABSOLUTE_REPORT_JSON]\n");return 0;}
    QString*v=nullptr;
    if(a[i]==u"--bridge")v=&args.bridge;else if(a[i]==u"--bridge-sha")v=&args.sha;else if(a[i]==u"--config")v=&args.config;

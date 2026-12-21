@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "Protocol.h"
 #include "DynamicJointStore.hpp"
 #include "CardName.h"
@@ -15,6 +15,11 @@ using Joint=native_card_ui::DynamicJointSnapshot;
 struct EditContext { std::uint64_t session,revision,editEpoch; };
 inline bool operator==(EditContext a,EditContext b){return a.session==b.session&&a.revision==b.revision&&a.editEpoch==b.editEpoch;}
 using Point=desktop_position_protocol::Point;
+inline bool newGeneration(const native_v3::Identity& previous,const native_v3::Identity& next){
+ return previous.window&&previous.processCreation&&previous.generation&&next.generation&&
+        previous.window==next.window&&previous.processCreation==next.processCreation&&
+        previous.generation!=next.generation;
+}
 inline bool identityEqual(const native_v3::Identity&a,const native_v3::Identity&b){return a.window==b.window&&a.processCreation==b.processCreation&&a.generation==b.generation;}
 enum class ActionKind {Enter,Leave,Rollback,LocalMove};
 struct Action {
@@ -74,6 +79,10 @@ public:
  Model(std::uint64_t session,native_v3::Identity view,Joint loaded,std::set<std::string> live,QString path,Point spacing={})
   :view_(view),membership_(std::make_unique<dm::Store>(session,std::move(loaded.membership),live)),session_(session),geometry_(std::move(loaded.layout)),file_(std::move(path)),grid_(spacing),live_(std::move(live)){
   if(!view.window||!view.processCreation||!view.generation)throw std::invalid_argument("invalid native view identity");
+ }
+ bool renewView(native_v3::Identity previous,native_v3::Identity next){
+  if(busy()||blocked_||!identityEqual(view_,previous)||!newGeneration(previous,next))return false;
+  view_=next;invalidateEdits();return true;
  }
  bool inventory(std::set<std::string> live){if(busy()||blocked_||closing_)return false;auto next=std::make_unique<dm::Store>(session_+1,membership_->state(),live);membership_.swap(next);live_.swap(live);++session_;return true;}
  bool busy()const{return pending_.has_value();}

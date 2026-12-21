@@ -1,78 +1,70 @@
 <p align="center">
-  <img src="resources/AeroNest.svg" width="92" alt="AeroNest">
+  <img src="resources/AeroNest.svg" width="84" alt="AeroNest 图标">
 </p>
 <h1 align="center">AeroNest</h1>
-<p align="center">把常用文件、应用和待办放在 Windows 原生桌面上。</p>
-<p align="center"><b>0.8.6</b> · Windows 11 x64 · C++17 · Qt 6.10.3</p>
+<p align="center">在 Windows 11 原生桌面上，用卡片整理应用、文件和待办。</p>
+<p align="center">
+  <strong><a href="https://github.com/fu9-dotom/AeroNest/releases/download/v0.8.9/AeroNest-0.8.9-Win11-x64.exe">下载 v0.8.9 · Windows 11 x64</a></strong>
+  &nbsp;·&nbsp; <a href="docs/USAGE.md">使用指南</a>
+  &nbsp;·&nbsp; <a href="CHANGELOG.md">更新记录</a>
+  &nbsp;·&nbsp; <a href="docs/BUILD.md">从源码构建</a>
+</p>
 
-把桌面上的文档拖进文件卡片，把应用收进一列侧边栏，再把今天要交的作业记在便笺上。**卡片保存的是引用，不移动原文件。** 拖入后，桌面临时隐藏对应图标；拖出、删除卡片或正常退出时，图标回到原生桌面。
+![AeroNest 桌面预览：左侧是常用应用与项目文件，右侧是时钟、周历和备忘录](docs/images/desktop.png)
 
-## 四种桌面组件
+**整理图标，不搬动文件。** 把桌面项目拖入卡片，原生桌面上的对应图标会暂时隐藏。拖回桌面、删除卡片或正常退出时，图标重新出现，文件路径不变。上图使用示例数据，首次启动不会自动收纳你的文件。
 
-| 组件 | 怎么用 |
-| --- | --- |
-| 文件 | 长条列表展示文件名，也能切换成左侧或右侧的单列侧边栏。悬停读完整名称，按名称或类型排序。 |
-| 快捷方式 | 在网格和侧边栏之间切换。拖侧栏顶部手柄可贴靠屏幕左侧或右侧，收起后同时显示卡片名和应用图标。 |
-| 备忘录 | 写下任务和备注，设置截止时间与提醒。收起后仍能看到最近的截止时间或逾期数。提醒需要 AeroNest 运行。 |
-| 时钟与周历 | 查看本地时间和本周日期。天气默认关闭，选择城市后才会查询。 |
+## 快速开始
 
-右键卡片可新建、重命名或调整外观。图钉锁定位置和尺寸，仍然可以操作内容。快捷方式和文件都支持框选、Ctrl 点选、Shift 连选以及整组拖入、拖出。
+适用于 **Windows 11 x64** 和系统自带的 Explorer 桌面。便携版已包含 Qt 和运行库，使用普通用户账户即可。
 
-## 文件侧边栏
+1. 在 [Releases](https://github.com/fu9-dotom/AeroNest/releases/latest) 的 **Assets** 中下载 `AeroNest-0.8.9-Win11-x64.exe`。`Source code` 是源码，不是运行包。
+2. 双击自解压包，选择可写位置，点击「开始解压」。保留生成的 `AeroNest-0.8.9` 文件夹内的全部文件。
+3. 打开文件夹，运行 `AeroNest.exe`。先试着把一个快捷方式拖进右侧栏，再双击打开。想改成网格，右键选择「切换为快捷方式网格」。
 
-右键独立文件卡 → **切换为侧边栏** → **左侧停靠** 或 **右侧停靠**。想换边，右键 **侧边栏位置**；想看长文件名，选 **切换为文件列表**。两种视图共享内容和顺序，各自记住位置、大小、折叠和滚动进度。
+> **从旧版升级**：从托盘正常退出旧版，备份程序旁的 `data/` 文件夹。将新版解压到新目录，在首次启动前复制旧版 `data/` 到新版 `AeroNest.exe` 旁。若已设置桌面快捷方式或开机启动，请一并更新入口。不要混用两版的 EXE 和 DLL。
 
-## 一个位置，多个标签
+## 桌面布局
 
-右键「常用软件」→ **合并为标签页** →「课程资料」。两个卡片现在共用一个窗口，点标签名就能在快捷方式网格和文件列表之间切换。也可以右键直接 **新建标签页**，或用 **拆出当前页** 恢复为独立卡片。备忘录和时钟仍独立显示。
+### 用标签页切换工作区
 
-从文件侧边栏新建标签页，默认类型为「文件」。从停靠在右侧的文件栏合并或新建第一页时，组内标签默认在右侧，文件以列表显示。拆出时恢复原来的侧边栏。
+右键卡片选择「合并为标签页」，再选择另一张卡片。文件和快捷方式可以混合分组，备忘录和时钟独立显示。下图上排是左右两组竖向标签，下排是它们收起后的状态。
 
-**左边放软件，右边放文件**：把快捷方式卡和文件卡分别合并成两组，自己拖动、调整大小。右键软件组 →「标签位置」→「左侧（竖向）」，文件组选择「右侧（竖向）」。名称仍横着读，切换标签位置不移动卡片。
+![两组卡片的展开与收起状态：应用标签靠左，文件标签靠右，收起后保留标签名称](docs/images/tabs.png)
 
-文件和快捷方式不再共用 512 项的收纳上限。每个桌面项目只记录一次；拖出后可以再次收纳。折叠不隐藏名字，标签放不下时点「…」查看全部。
+| 想做什么 | 操作 |
+| :--- | :--- |
+| 左边放应用，右边放文件 | 把两组卡片拖到屏幕两侧，在「标签位置」中分别选择左侧、右侧 |
+| 腾出桌面空间 | 把独立的文件卡或快捷方式卡切换为侧边栏，拖动顶部手柄贴靠屏幕边缘 |
+| 固定布局 | 拖动边缘调整大小，再点图钉锁定位置与尺寸；卡片内容仍可操作 |
+| 快速找到项目 | 右键「搜索」，输入名称，选择「定位」跳到所在卡片和标签页 |
 
-## 开始使用
+### 待办、提醒与外观
 
-**已有便携包**：把整个文件夹解压到可写位置，先运行 `Check-AeroNest.cmd`，再双击 `AeroNest.exe`。请保留同目录的 DLL 和插件。GitHub 的 **Code → Download ZIP** 下载的是源码，不是可执行程序。
+在备忘录左下角点「写一条」，添加任务、备注、截止时间和提醒。收起后仍能看到最近的截止时间或逾期数。**定时提醒需要 AeroNest 保持运行。**
 
-**从源码构建**：在 Windows 11 原生 x64 电脑上安装 Visual Studio 2022（使用 C++ 的桌面开发、Windows SDK、x64 运行库）、CMake 3.21 或更高版本，以及 **Qt 6.10.3 MSVC 2022 64 位**。Qt 需要 Core、Gui、Widgets、Network 和匹配的 WidgetsPrivate 开发头文件。仓库内已包含固定版本的 ElaWidgetTools，无需另外获取。
+![备忘录外观设置和示例：调节透明度、任务字号，预览冰蓝与深色纸张](docs/images/appearance.png)
 
-在能找到 `cmake` 的 PowerShell 中，将环境变量 `QT_ROOT` 设为 Qt SDK 的 `msvc2022_64` 目录，再执行：
+右键卡片打开「外观」，可以单独调整颜色和透明度。文件列表与备忘录可以分别设置字号。时钟显示本地时间和本周日期；天气默认关闭，不自动定位。
 
-```powershell
-git clone https://github.com/fu9-dotom/AeroNest.git
-cd AeroNest
-$qt = $env:QT_ROOT
-$build = Join-Path $PWD 'build'
-$out = Join-Path $PWD 'dist/AeroNest-0.8.6-win11-x64'
+## 常用操作
 
-powershell -NoProfile -File .\scripts\Build.ps1 -QtRoot "$qt" -BuildDirectory "$build"
-if ($LASTEXITCODE) { throw "Build failed" }
-powershell -NoProfile -File .\scripts\Package.ps1 -QtRoot "$qt" -BuildDirectory "$build" -Destination "$out"
-if ($LASTEXITCODE) { throw "Packaging failed" }
-powershell -NoProfile -File "$out\Check-AeroNest.ps1"
-```
+| 操作 | 鼠标或键盘 |
+| :--- | :--- |
+| 选择多项 | 在卡片空白处拖框，或按住 `Ctrl` 点选、`Shift` 连选 |
+| 全选 / 取消选择 | `Ctrl+A` / `Esc` |
+| 批量移入或拖回桌面 | 从选中的任意一项开始拖动。卡片内重排和跨卡片移动按单项操作 |
+| 切换标签页 | 在标题栏滚动滚轮，或聚焦卡片后按 `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 
-打包目录必须是新目录。预检会校验包内文件、运行库和桌面环境，并在本地生成报告，不连接桌面后端或整理图标。通过后，从 `$out` 目录运行 `AeroNest.exe`。使用普通用户账号即可。
+## 数据与排查
 
-## 数据与升级
+- **本地数据**：布局、外观、备忘录和城市设置默认保存在程序旁的 `data/`。更换电脑时，原来的文件路径和快捷方式目标也需要在新电脑上可用。
+- **环境检查**：运行 `Check-AeroNest.cmd` 检查运行库和桌面环境。预检不会整理桌面。详细步骤见[使用指南](docs/USAGE.md)。
+- **合盖唤醒**：v0.8.9 会复核桌面状态，自动收回身份确认无误的重复图标。若显示「桌面同步已暂停」，请从托盘正常退出后重新打开，无需重新拖入。
+- **可选天气**：主动搜索和选择城市后，天气服务会使用城市名和城市中心坐标。详见[第三方声明](THIRD-PARTY-NOTICES.md)。
 
-- 使用系统自带的 Explorer 桌面。首次启动不自动收纳桌面文件。退出请使用托盘菜单中的「退出 AeroNest」。
-- 布局、外观、任务和城市设置默认保存在程序旁的 `data/`。升级前正常退出并备份该目录，完整部署新版本，再复制数据。使用标签组后布局会升级，退回旧版请用原先的备份。不要混用不同版本的 EXE 和 DLL，也不要同时启动两份。
-- 天气不自动定位。手动搜索城市会把关键词发给 Open-Meteo；选定后使用城市中心坐标查询天气。可在时钟菜单中关闭并清除城市。
-- 同一卡片内可以整组选中并拖回桌面，跨卡片移动和重排按单项操作。若系统开启自动排列或桌面空位不足，先检查桌面布局。
+## 开发与许可
 
-## 项目结构
+AeroNest 使用 C++17、Qt 6.10.3 和 MSVC 2022。构建要求、PowerShell 命令和源码结构见[构建指南](docs/BUILD.md)。
 
-| 目录 | 内容 |
-| --- | --- |
-| [src/ui](src/ui) | 卡片交互、侧边栏、备忘录、设置与托盘 |
-| [src/core](src/core) | 布局、绘制、拖放和运行环境检查 |
-| [src/bridge](src/bridge) · [src/tools](src/tools) | 原生桌面交互与布局迁移工具 |
-| [scripts](scripts) | Release 构建、便携包部署和预检 |
-| [third_party](third_party) | 固定版本的 ElaWidgetTools、资源与兼容性补丁 |
-
-[使用指南](docs/USAGE.md) · [更新记录](CHANGELOG.md) · [第三方声明](THIRD-PARTY-NOTICES.md) · [第三方许可](LICENSES/)
-
-AeroNest 本身暂未指定开源许可证。第三方组件按各自的许可条款使用；ElaWidgetTools 的版本与修改见 [UPSTREAM.md](third_party/ElaWidgetTools/UPSTREAM.md)。
+AeroNest 目前未指定项目许可证。第三方组件按各自的许可条款使用，见[第三方许可](LICENSES/)和 [ElaWidgetTools 来源与修改](https://github.com/fu9-dotom/AeroNest/blob/main/third_party/ElaWidgetTools/UPSTREAM.md)。

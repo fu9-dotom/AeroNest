@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "Client.hpp"
 #include "Model.hpp"
 #include <QCoreApplication>
@@ -10,6 +10,7 @@
 #include <commctrl.h>
 #include <map>
 #include <memory>
+#include <atomic>
 #include "ShellGlyph.hpp"
 #include "StartupIcons.hpp"
 
@@ -21,6 +22,9 @@ struct Entry {
  QByteArray iconStamp;
  POINT position{};
  bool visible=false,isDirectory=false,available=true;
+ // A Shell enumeration observes visibility, not card ownership. Only a
+ // confirmed transaction may acquire this in-memory identity.
+ bool held=false;
 };
 // Both GUI and worker mirrors invalidate the same previous pixels on entry.
 // An earlier in-flight startup/drop batch must not overwrite a newer choice.
@@ -64,6 +68,11 @@ inline bool presentationChanged(const Inventory& before,const Inventory& next,co
  return false;
 }
 struct Result {native_v3::Identity identity; native_v3::Reply receipt; Entry entry; qint64 milliseconds=0;QString error;int externalRefreshes=-1,refreshes=-1,commands=-1;};
+struct Resync {
+ Result result;Inventory inventory;
+ int hidden=0,skipped=0;
+ bool adopted=false,ok=false,uncertain=false,retryScan=false;
+};
 struct HydrationResult {
  Result result;Inventory inventory;int requested=0,hidden=0;
  qint64 nativeMilliseconds=0,iconMilliseconds=0;
@@ -75,7 +84,10 @@ struct HydrationResult {
 // icon STA receives only independent, absolute PIDL byte copies.
 // In particular no Explorer RPC, bootstrap wait, or icon extraction occurs in Drop.
 class Worker final:public QObject {
- native_v3::Client client_;
+ using SessionClient=native_v3::Client;
+ std::unique_ptr<SessionClient> client_=std::make_unique<SessionClient>();
+ std::function<void(native_v3::Identity,bool)> notice_;
+ bool notified_=false;
  CComPtr<IFolderView2> folder_;
  PIDLIST_ABSOLUTE root_=nullptr;
  QTimer *heartbeat_=nullptr;
@@ -95,7 +107,7 @@ class Worker final:public QObject {
   CComPtr<IPersistFolder2>folder;need(SUCCEEDED(folder_->GetFolder(IID_PPV_ARGS(&folder)))&&SUCCEEDED(folder->GetCurFolder(&root_))&&root_,"ROOT_PIDL");
  }
  static void fileIdentity(Entry&e,const std::string&key,UINT dpi,bool stamp){
-  e.iconStamp.clear();
+  e.iconStamp.clear();e.item.hasFileId=false;e.item.volume=0;e.item.fileId.fill(0);
   if(e.item.path.empty())return;
   native_v3::Handle f(CreateFileW(e.item.path.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr));
   FILE_ID_INFO id{};if(f.h!=INVALID_HANDLE_VALUE&&GetFileInformationByHandleEx(f.h,FileIdInfo,&id,sizeof id)){
@@ -113,8 +125,9 @@ class Worker final:public QObject {
  }
  static QImage icon(PCIDLIST_ABSOLUTE absolute,UINT dpi){return shell_glyph::extract(absolute,dpi);}
  Inventory enumerate(bool iconsForAll=false,const std::set<std::string>* members=nullptr,
-                     const std::set<std::string>* startupMembers=nullptr){
-  Inventory next=cache_;next.identity=client_.identity();next.visible.clear();for(auto&kv:next.entries)kv.second.visible=false;
+                     const std::set<std::string>* startupMembers=nullptr,bool publish=true){
+  QElapsedTimer progress;progress.start();
+  Inventory next=cache_;next.identity=client_->identity();next.visible.clear();for(auto&kv:next.entries)kv.second.visible=false;
   HWND list=reinterpret_cast<HWND>(next.identity.window);need(IsWindow(list),"NATIVE_VIEW_LOST");
   next.origin={0,0};need(ScreenToClient(list,&next.origin)!=FALSE,"VIEW_COORDINATES");next.origin={0,0};need(ClientToScreen(list,&next.origin)!=FALSE,"VIEW_ORIGIN");
   next.dpi=GetDpiForWindow(list);if(!next.dpi)next.dpi=96;
@@ -124,6 +137,7 @@ class Worker final:public QObject {
   MONITORINFO monitor{sizeof monitor};need(GetMonitorInfoW(MonitorFromWindow(list,MONITOR_DEFAULTTOPRIMARY),&monitor)!=FALSE,"WORK_AREA");next.workArea=monitor.rcWork;
   int count=0;need(SUCCEEDED(folder_->ItemCount(SVGIO_ALLVIEW,&count))&&count>=0,"INVENTORY_COUNT");
   for(int i=0;i<count;i++){
+   progressPulse(progress);
    PITEMID_CHILD child=nullptr;need(SUCCEEDED(folder_->Item(i,&child))&&child,"INVENTORY_ITEM");
    struct Free{LPITEMIDLIST p;~Free(){CoTaskMemFree(p);}}freeChild{child};
    auto n=ILGetSize(child);need(n<=native_v3::PidlMax,"PIDL_LIMIT");
@@ -143,24 +157,69 @@ class Worker final:public QObject {
    next.entries[id]=std::move(e);
   }
   if(members){
-   need(!client_.uncertain()&&identityEqual(next.identity,cache_.identity)&&
-        identityEqual(next.identity,client_.identity()),"INVENTORY_VIEW_CHANGED");
+   need(!client_->uncertain()&&identityEqual(next.identity,cache_.identity)&&
+        identityEqual(next.identity,client_->identity()),"INVENTORY_VIEW_CHANGED");
    pruneInventory(next,*members);
   }
   // Hidden desktop rows intentionally stay cached. Recheck filesystem presence on
   // this existing STA inventory pass, never during GUI filtering or sorting.
-  for(auto& [key,e]:next.entries)if(!e.visible&&!e.item.path.empty())
+  for(auto& [key,e]:next.entries)if(!e.visible&&!e.item.path.empty()){
+   progressPulse(progress);
    e.available=GetFileAttributesW(e.item.path.c_str())!=INVALID_FILE_ATTRIBUTES;
-  cache_=next;return next;
+  }
+  if(publish){
+   if(members)need(!ended()&&!client_->restored(),"SESSION_ENDED_DURING_SCAN");
+   // A repopulating view can already show a held row before the terminal
+   // receipt arrives. Never transfer its ownership to a same-name replacement.
+   for(const auto& key:next.visible){
+    auto& e=next.entries.at(key);
+    if(!e.held)continue;
+    const auto prev=cache_.entries.find(key);
+    if(prev==cache_.entries.end()||!sameSource(prev->second.item,e.item))e.held=false;
+   }
+   cache_=next;
+  }
+  return next;
+ }
+ // A scheduled scan or a slow Shell provider can monopolize this STA.
+ // Pulse only at real progress points. A blocked or uncertain worker must
+ // still lose its lease so Windows can restore the original icons.
+ void progressPulse(QElapsedTimer& elapsed){
+  if(elapsed.elapsed()>=350){client_->heartbeat();elapsed.restart();}
+ }
+ bool ended()const{
+  auto* wire=client_->diagnosticsWire();
+  return wire&&InterlockedCompareExchange(&wire->stopped,0,0)!=0;
+ }
+ void pulse(){
+  client_->heartbeat();
+  reportEnd(false);
+ }
+ // A queued notification is not an acknowledgement from the GUI. A wake
+ // or failed inventory read can recheck the original receipt independently.
+ void reportEnd(bool recheck){
+  if((notified_&&!recheck)||!notice_||client_->uncertain())return;
+  if(!ended()&&!client_->restored())return;
+  const bool verified=client_->restored();
+  notified_=true;
+  notice_(client_->identity(),verified);
+ }
+ static bool sameSource(const native_v3::Item& old,const native_v3::Item& now){
+  if(old.key!=now.key||old.path!=now.path)return false;
+  if(old.path.empty())return !old.child.empty()&&old.child==now.child;
+  return old.hasFileId&&now.hasFileId&&old.volume==now.volume&&old.fileId==now.fileId;
+ }
+ Inventory recoveryScan(const std::set<std::string>& members){
+  return enumerate(false,nullptr,&members,false);
  }
  void ensureIcon(Entry&e){if(!e.icon.isNull())return;auto absolute=ILCombine(root_,reinterpret_cast<PCUIDLIST_RELATIVE>(e.item.child.data()));if(absolute){e.icon=icon(absolute,cache_.dpi);CoTaskMemFree(absolute);}}
  void counters(Result&r){
-  const auto wire=client_.diagnosticsWire();if(!wire||!r.receipt.complete)return;
+  const auto wire=client_->diagnosticsWire();if(!wire||!r.receipt.complete)return;
   for(int i=0;i<30;i++){const auto before=InterlockedCompareExchange(&wire->resultSequence,0,0);if(before&1)continue;MemoryBarrier();const auto snapshot=wire->result;MemoryBarrier();
    if(before==InterlockedCompareExchange(&wire->resultSequence,0,0)){r.externalRefreshes=snapshot.externalRefreshes;r.refreshes=snapshot.refreshes;r.commands=snapshot.commands;return;}}
  }
  native_v3::Result counterSample(){
-  const auto wire=client_.diagnosticsWire();need(wire,"COUNTER_CHANNEL");
+  const auto wire=client_->diagnosticsWire();need(wire,"COUNTER_CHANNEL");
   for(int i=0;i<30;i++){const auto before=InterlockedCompareExchange(&wire->resultSequence,0,0);if(before&1)continue;MemoryBarrier();const auto snapshot=wire->result;MemoryBarrier();
    if(before==InterlockedCompareExchange(&wire->resultSequence,0,0))return snapshot;}
   throw std::runtime_error("UNSETTLED_COUNTERS");
@@ -168,13 +227,101 @@ class Worker final:public QObject {
 public:
  explicit Worker(QObject*parent=nullptr):QObject(parent){}
  ~Worker(){if(root_)CoTaskMemFree(root_);}
+ void observeEnd(std::function<void(native_v3::Identity,bool)> callback){
+  notice_=std::move(callback);
+ }
+ void reviewEnd(native_v3::Identity expected){
+  if(identityEqual(expected,client_->identity()))reportEnd(true);
+ }
+ void startHeartbeat(){
+  heartbeat_=new QTimer(this);heartbeat_->setInterval(500);
+  connect(heartbeat_,&QTimer::timeout,this,[this]{pulse();});heartbeat_->start();
+ }
+ // The owner has already restored and read back the *whole* native layout.
+ // Reuse the normal client and batch path, never replay desktop drag events.
+ // No open dialogs, icon jobs or layout/memo stores are recreated here.
+ void resumeSession(native_v3::Identity before,const QString& dll,const QString& sha,
+                    const std::set<std::string>& members,const std::atomic_bool& cancel,
+                    std::function<void(Resync)> done,bool allowReadRetry=false){
+  Resync out;auto& r=out.result;r.identity=client_->identity();
+  QElapsedTimer elapsed;elapsed.start();
+  try{
+   need(!cancel.load()&&!client_->uncertain()&&client_->restored()&&
+        identityEqual(before,r.identity)&&identityEqual(before,cache_.identity),"OLD_SESSION_NOT_VERIFIED");
+   const auto& prior=cache_;
+   Inventory current;
+   try{
+    current=recoveryScan(members);
+   }catch(const std::exception&){
+    // A waking Shell can temporarily reject the read. No native action has
+    // been submitted. Permanent failures must still leave the UI paused.
+    out.retryScan=allowReadRetry&&client_->restored()&&!client_->uncertain()&&!cancel.load();
+    throw;
+   }
+   need(identityEqual(current.identity,before),"RESUME_SCAN_CHANGED");
+   int pendingRows=0,stillPresent=0;
+   std::vector<native_v3::Item> items;
+   std::vector<std::string> selected;
+   for(const auto& key:members){
+    const auto a=prior.entries.find(key);
+    if(a==prior.entries.end()||!a->second.held)continue;
+    const auto b=current.entries.find(key);
+    if(b==current.entries.end()||!b->second.visible||!sameSource(a->second.item,b->second.item)){
+     if(b==current.entries.end()||!b->second.visible){
+      ++pendingRows;if(b!=current.entries.end()&&b->second.available)++stillPresent;
+     }
+     if(b!=current.entries.end())b->second.held=false;
+     ++out.skipped;continue;
+    }
+    // Preserve the in-flight pixel ticket for the same item, including
+    // shortcuts dropped just before the session ended.
+    b->second.iconStamp=a->second.iconStamp;
+    items.push_back(b->second.item);selected.push_back(key);
+   }
+   need(!cancel.load()&&client_->restored()&&!client_->uncertain(),"REPAIR_CANCELLED");
+   // Retry only the read, never the handoff or a native operation. Preserve
+   // the old snapshot and its file IDs until the initial list has settled.
+   if(pendingRows&&allowReadRetry){
+    out.retryScan=true;
+    throw std::runtime_error("RESUME_ROWS_PENDING");
+   }
+   need(!stillPresent||!items.empty(),"RESUME_EMPTY_VIEW");
+   auto fresh=std::make_unique<SessionClient>();
+   need(fresh->connect(dll.toStdWString(),sha.toStdWString()),"RESUME_CONNECT");
+   const auto next=fresh->identity();
+   need(!cancel.load()&&newGeneration(before,next)&&!fresh->uncertain()&&!fresh->restored(),
+        "RESUME_VIEW_CHANGED");
+   // From this point even a failed/timed-out batch belongs to next, so the
+   // GUI must address only this generation for reconciliation and shutdown.
+   client_.swap(fresh);
+   notified_=false;
+   out.adopted=true;current.identity=r.identity=next;
+   cache_=std::move(current);
+   if(!items.empty()&&!cancel.load()){
+    r.receipt=client_->hideBatch(items);
+    const auto& ack=r.receipt;
+    need(ack.complete&&ack.success&&ack.hr==S_OK&&ack.othersUnchanged&&
+         ack.targetHidden&&ack.token,"RESUME_BATCH_NOT_VERIFIED");
+    for(const auto& key:selected){
+     auto& e=cache_.entries.at(key);e.visible=false;e.held=true;cache_.visible.erase(key);
+    }
+    out.hidden=int(selected.size());
+   }
+   need(!cancel.load()&&!client_->restored()&&!ended(),"RESUME_INTERRUPTED");
+   out.ok=true;
+  }catch(const std::exception& e){r.error=QString::fromUtf8(e.what());}
+  if(out.adopted)out.inventory=cache_;
+  out.uncertain=client_->uncertain();
+  r.milliseconds=elapsed.elapsed();
+  done(std::move(out));
+ }
  void initialize(const QString&dll,const QString&sha,std::function<void(Inventory,QString)>done,
                  const std::vector<std::string>& saved){
   QString error;
   try{
    HRESULT hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);need(SUCCEEDED(hr),"WORKER_STA");initialized_=true;
-   need(client_.connect(dll.toStdWString(),sha.toStdWString()),"BRIDGE_CONNECT");
-   heartbeat_=new QTimer(this);heartbeat_->setInterval(500);connect(heartbeat_,&QTimer::timeout,this,[this]{client_.heartbeat();});heartbeat_->start();
+   need(client_->connect(dll.toStdWString(),sha.toStdWString()),"BRIDGE_CONNECT");
+   startHeartbeat();
    const std::set<std::string> members(saved.begin(),saved.end());
    bind();cache_=enumerate(false,nullptr,&members);
   }catch(const std::exception&e){error=QString::fromUtf8(e.what());}
@@ -184,10 +331,12 @@ public:
                 std::function<void(Inventory,QString)>done){
   QString error;
   try{
-   need(!client_.uncertain()&&identityEqual(view,client_.identity()),"INVENTORY_NOT_SETTLED");
+   need(!client_->uncertain()&&identityEqual(view,client_->identity()),"INVENTORY_NOT_SETTLED");
+   need(!ended()&&!client_->restored(),"SESSION_ALREADY_ENDED");
    enumerate(false,&members);
   }catch(const std::exception&e){error=QString::fromUtf8(e.what());}
   done(cache_,error);
+  if(!error.isEmpty())reviewEnd(view);
  }
  // Drain only completed pixels. A drop, deletion or refreshed item may
  // already have superseded this snapshot; never recreate or move a row here.
@@ -227,7 +376,7 @@ public:
  }
  void hydrate(const std::vector<std::string>&ids,const QString&cacheFile,std::function<void(HydrationResult)>done,
               const std::set<std::string>& leading={}){
-  HydrationResult h;auto&r=h.result;r.identity=client_.identity();QElapsedTimer total;total.start();bool dispatched=false;
+  HydrationResult h;auto&r=h.result;r.identity=client_->identity();QElapsedTimer total;total.start();bool dispatched=false;
   try{
    std::vector<native_v3::Item>items;std::vector<std::string>visible;std::set<std::string>seen;
    QElapsedTimer icons;icons.start();
@@ -248,7 +397,7 @@ public:
    // Start the pixel-only work before the one native transaction. No
    // extraction, cache read, or join is required to present the cards.
    if(!jobs.empty()){
-    client_.heartbeat();
+    client_->heartbeat();
     if(!leading.empty())std::stable_partition(jobs.begin(),jobs.end(),[&](const auto& j){return leading.count(j.id)!=0;});
     icons_=std::make_unique<startup_icons::Pass>(std::move(jobs),cacheFile,cache_.dpi);
     icons_->start(QThread::LowPriority);
@@ -258,13 +407,13 @@ public:
    if(items.empty()){
     r.receipt.complete=r.receipt.success=r.receipt.targetHidden=r.receipt.othersUnchanged=r.receipt.originalStateVerified=true;r.receipt.hr=S_OK;
    }else{
-    const auto before=counterSample();QElapsedTimer native;native.start();dispatched=true;r.receipt=client_.hideBatch(items);h.nativeMilliseconds=native.elapsed();
+    const auto before=counterSample();QElapsedTimer native;native.start();dispatched=true;r.receipt=client_->hideBatch(items);h.nativeMilliseconds=native.elapsed();
     if(r.receipt.complete){const auto after=counterSample();
      h.commandsDelta=after.commands-before.commands;h.refreshesDelta=after.refreshes-before.refreshes;h.positionBatchesDelta=after.positionBatches-before.positionBatches;
      h.redrawOffDelta=after.redrawOff-before.redrawOff;h.redrawOnDelta=after.redrawOn-before.redrawOn;counters(r);
     }
     if(r.receipt.complete&&r.receipt.success&&r.receipt.targetHidden){
-     for(const auto&id:visible){cache_.entries.at(id).visible=false;cache_.visible.erase(id);}h.hidden=int(visible.size());
+     for(const auto&id:visible){auto& e=cache_.entries.at(id);e.visible=false;e.held=true;cache_.visible.erase(id);}h.hidden=int(visible.size());
     }
    }
   }catch(const std::exception&e){r.error=QString::fromUtf8(e.what());r.receipt.complete=!dispatched;r.receipt.success=false;r.receipt.originalStateVerified=!dispatched;r.receipt.othersUnchanged=!dispatched;r.receipt.hr=E_INVALIDARG;}
@@ -280,16 +429,25 @@ public:
   for(std::size_t i=0;i<ids.size();++i){
    const auto& key=ids[i];auto it=cache_.entries.find(key);
    if(it==cache_.entries.end())continue;
+   it->second.held=points.empty();
    it->second.visible=!points.empty();
    if(points.empty()){cache_.visible.erase(key);beginDropIcon(it->second,key,serial);}
    else{it->second.position=points.at(i).actual;cache_.visible.insert(key);}
   }
  }
+ // Like a batch, a single drag is tentative until Model::finish commits it.
+ void publishOne(const std::string& id,bool leaving,POINT actual){
+  auto it=cache_.entries.find(id);
+  if(it==cache_.entries.end())return;
+  it->second.held=!leaving;it->second.visible=leaving;
+  if(leaving){it->second.position=actual;cache_.visible.insert(id);}
+  else cache_.visible.erase(id);
+ }
  void act(Action action,std::function<void(Result)>done){
-  Result result;result.identity=client_.identity();QElapsedTimer elapsed;elapsed.start();bool dispatched=false;
+  Result result;result.identity=client_->identity();QElapsedTimer elapsed;elapsed.start();bool dispatched=false;
   try{
    if(action.kind==ActionKind::Rollback){
-    dispatched=true;result.receipt=client_.invoke(native_v3::Command::Rollback,{},POINT{},action.token);
+    dispatched=true;result.receipt=client_->invoke(native_v3::Command::Rollback,{},POINT{},action.token);
    }else if(!action.batch.empty()){
     const bool leaving=action.kind==ActionKind::Leave;
     need(leaving||action.kind==ActionKind::Enter,"DROP_BATCH_KIND");
@@ -301,7 +459,7 @@ public:
     }
     // One native transaction, no intermediate layout or per-item refresh.
     dispatched=true;
-    result.receipt=leaving?client_.revealBatch(items,POINT{action.native.x,action.native.y}):client_.hideBatch(items);
+    result.receipt=leaving?client_->revealBatch(items,POINT{action.native.x,action.native.y}):client_->hideBatch(items);
    }else{
     auto it=cache_.entries.find(action.id);
     // A known source already has a validated canonical PIDL/path/fileID. F5
@@ -317,8 +475,7 @@ public:
     if(action.kind==ActionKind::Enter&&!beginDropIcon(it->second,action.id,action.serial))
      ensureIcon(it->second);
     result.entry=it->second;
-    dispatched=true;result.receipt=client_.invoke(action.kind==ActionKind::Enter?native_v3::Command::Hide:native_v3::Command::RevealPlace,it->second.item,POINT{action.native.x,action.native.y});
-    if(result.receipt.complete&&result.receipt.success){it->second.visible=!result.receipt.targetHidden;if(it->second.visible){it->second.position=result.receipt.actual;cache_.visible.insert(action.id);}else cache_.visible.erase(action.id);}
+    dispatched=true;result.receipt=client_->invoke(action.kind==ActionKind::Enter?native_v3::Command::Hide:native_v3::Command::RevealPlace,it->second.item,POINT{action.native.x,action.native.y});
    }
   }catch(const std::exception&e){result.error=QString::fromUtf8(e.what());result.receipt.complete=!dispatched;result.receipt.success=false;result.receipt.originalStateVerified=!dispatched;result.receipt.othersUnchanged=!dispatched;result.receipt.hr=E_INVALIDARG;}
   result.milliseconds=elapsed.elapsed();done(std::move(result));
@@ -331,29 +488,29 @@ public:
   // The UI has stopped consuming these pixels. Allow the current decode to
   // finish during native restoration, not after it. Still join in stop().
   if(command==native_v3::Command::Stop)interruptPixelJobs();
-  Result r;r.identity=client_.identity();QElapsedTimer t;t.start();
+  Result r;r.identity=client_->identity();QElapsedTimer t;t.start();
   // The lease may have restored the entire desktop while this process was
   // suspended. Do not send a second Stop to an already-closed session.
   const bool closing=command==native_v3::Command::Stop;
-  const bool alreadyRestored=closing&&client_.restored();
-  if(!alreadyRestored)r.receipt=client_.invoke(command);
+  const bool alreadyRestored=closing&&client_->restored();
+  if(!alreadyRestored)r.receipt=client_->invoke(command);
   // A watchdog Stop can also win the race between checking and dispatch.
   // E_HANDLE alone, or a destroyed window, is never evidence of restoration.
-  if(alreadyRestored||(closing&&!r.receipt.success&&client_.restored())){
+  if(alreadyRestored||(closing&&!r.receipt.success&&client_->restored())){
    r.receipt={};r.receipt.complete=r.receipt.success=r.receipt.othersUnchanged=true;
    r.receipt.hr=S_OK;
   }
   r.milliseconds=t.elapsed();counters(r);done(r);
  }
  void reconcile(std::function<void(bool,bool,Result)>done){
-  Result result;result.identity=client_.identity();
-  if(client_.uncertain())result.receipt=client_.pollReply();
+  Result result;result.identity=client_->identity();
+  if(client_->uncertain())result.receipt=client_->pollReply();
   // No new request is dispatched by this read-only poll. A matching late ACK
   // clears the original slot, or a verified lease Stop confirms restoration.
-  done(client_.restored(),!client_.uncertain(),result);
+  done(client_->restored(),!client_->uncertain(),result);
  }
  void stop(std::function<void()>done){
   interruptPixelJobs();
-  if(heartbeat_)heartbeat_->stop();client_.shutdown();icons_.reset();dropIcons_.reset();folder_.Release();if(root_){CoTaskMemFree(root_);root_=nullptr;}if(initialized_){CoUninitialize();initialized_=false;}done();}
+  if(heartbeat_)heartbeat_->stop();client_->shutdown();icons_.reset();dropIcons_.reset();folder_.Release();if(root_){CoTaskMemFree(root_);root_=nullptr;}if(initialized_){CoUninitialize();initialized_=false;}done();}
 };
 }

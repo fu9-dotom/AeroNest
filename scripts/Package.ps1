@@ -29,7 +29,12 @@ $installer=Join-Path $Destination 'vc_redist.x64.exe';if(Test-Path -LiteralPath 
 $icu=Join-Path $Destination 'icuuc.dll';$systemIcu=Join-Path ([Environment]::SystemDirectory) 'icuuc.dll'
 if((Test-Path -LiteralPath $icu) -and (Test-Path -LiteralPath $systemIcu) -and (Get-FileHash -LiteralPath $icu).Hash -ceq (Get-FileHash -LiteralPath $systemIcu).Hash){Remove-Item -LiteralPath $icu}
 Copy-Item -LiteralPath (Join-Path $root 'resources/app.ico') -Destination (Join-Path $Destination 'app.ico')
-foreach($name in 'README.md','CHANGELOG.md','docs/USAGE.md','resources/AeroNest.svg'){
+$publicDocs=@(
+ 'README.md','CHANGELOG.md','resources/AeroNest.svg',
+ 'docs/USAGE.md','docs/BUILD.md',
+ 'docs/images/desktop.png','docs/images/tabs.png','docs/images/appearance.png'
+)
+foreach($name in $publicDocs){
  $to=Join-Path $Destination $name
  [void][IO.Directory]::CreateDirectory((Split-Path -Parent $to))
  Copy-Item -LiteralPath (Join-Path $root $name) -Destination $to
@@ -46,5 +51,5 @@ Copy-Item -LiteralPath (Join-Path $root 'scripts/Check-AeroNest.cmd') -Destinati
 [IO.File]::WriteAllText((Join-Path $Destination 'qt.conf'),"[Paths]`r`nPrefix=.`r`nPlugins=.`r`n",[Text.Encoding]::ASCII)
 $files=[ordered]@{}
 foreach($p in Get-ChildItem -LiteralPath $Destination -File -Recurse){$relative=$p.FullName.Substring([IO.Path]::GetFullPath($Destination).TrimEnd('\').Length+1).Replace('\','/');$files[$relative]=(Get-FileHash -LiteralPath $p.FullName).Hash}
-[ordered]@{application='AeroNest';version='0.8.6';platform='windows-x64';files=$files}|ConvertTo-Json -Depth 5|Set-Content -LiteralPath (Join-Path $Destination 'manifest.json') -Encoding UTF8
+[ordered]@{application='AeroNest';version='0.8.9';platform='windows-x64';files=$files}|ConvertTo-Json -Depth 5|Set-Content -LiteralPath (Join-Path $Destination 'manifest.json') -Encoding UTF8
 'PACKAGE=PASS PERSONAL_CONFIGURATION=NONE EXISTING_RELEASES=UNCHANGED'
