@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">AeroNest</h1>
 <p align="center">把常用文件、应用和待办放在 Windows 原生桌面上。</p>
-<p align="center"><b>0.8.5</b> · Windows 11 x64 · C++17 · Qt 6.10.3</p>
+<p align="center"><b>0.8.6</b> · Windows 11 x64 · C++17 · Qt 6.10.3</p>
 
 把桌面上的文档拖进文件卡片，把应用收进一列侧边栏，再把今天要交的作业记在便笺上。**卡片保存的是引用，不移动原文件。** 拖入后，桌面临时隐藏对应图标；拖出、删除卡片或正常退出时，图标回到原生桌面。
 
@@ -45,7 +45,7 @@ git clone https://github.com/fu9-dotom/AeroNest.git
 cd AeroNest
 $qt = $env:QT_ROOT
 $build = Join-Path $PWD 'build'
-$out = Join-Path $PWD 'dist/AeroNest-0.8.5-win11-x64'
+$out = Join-Path $PWD 'dist/AeroNest-0.8.6-win11-x64'
 
 powershell -NoProfile -File .\scripts\Build.ps1 -QtRoot "$qt" -BuildDirectory "$build"
 if ($LASTEXITCODE) { throw "Build failed" }

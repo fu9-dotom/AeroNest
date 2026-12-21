@@ -1,4 +1,5 @@
 ﻿#include "Engine.hpp"
+#include "SessionHealth.hpp"
 #include "BatchTransfer.hpp"
 #include <exdisp.h>
 #include <servprov.h>
@@ -9,6 +10,7 @@ struct Session;
 Session*current=nullptr;
 struct Session {
  nv::transfer::Inbox transfers;
+ nv::session::LeaseWatch lease;
  nv::Handle map,owner,ready,ack;nv::Shared*wire=nullptr;std::unique_ptr<nv::Shared> header;
  CComPtr<IShellView> view;std::unique_ptr<nv::Engine> engine;HWND window=nullptr;bool externalQueued=false,notificationQueued=false,closed=false;
  static LRESULT CALLBACK windowProc(HWND h,UINT msg,WPARAM w,LPARAM l){
@@ -21,8 +23,10 @@ struct Session {
    if(msg==WM_TIMER&&w==81){if(self->engine&&!self->engine->busy()&&!self->closed){
     if(self->engine->notificationPending())self->engine->finishNotification();
     const auto heartbeat=ULONGLONG(InterlockedCompareExchange64(&self->wire->heartbeat,0,0));
-    if(self->engine->needsRecovery()||WaitForSingleObject(self->owner.h,0)!=WAIT_TIMEOUT||GetTickCount64()-heartbeat>5000){self->stop();}}return 0;}
-   if(msg==WM_NCDESTROY){self->window=nullptr;self->closed=true;if(self->wire)InterlockedExchange(&self->wire->stopped,1);if(current==self)current=nullptr;}
+    const bool alive=WaitForSingleObject(self->owner.h,0)==WAIT_TIMEOUT;
+    if(self->lease.expired(nv::session::activeMillis(),heartbeat,alive,self->engine->needsRecovery()))self->stop();
+   }return 0;}
+   if(msg==WM_NCDESTROY){self->window=nullptr;self->closed=true;if(self->wire)nv::session::destroyed(*self->wire);if(current==self)current=nullptr;}
   }catch(...){InterlockedExchange(&self->wire->failed,1);}
   return DefWindowProcW(h,msg,w,l);
  }
@@ -62,11 +66,12 @@ struct Session {
    reply=engine->invoke(nv::Command(req.command),item,req.point,req.rollbackToken);
   }
   report(serial,reply);
-  if(req.command==LONG(nv::Command::Stop)&&reply.success)finish();
+  if(req.command==LONG(nv::Command::Stop)&&nv::session::accepted(reply))finish(reply);
  }
- void finish(){if(closed)return;closed=true;KillTimer(window,81);
+ void finish(const nv::Reply& stopReply){if(closed)return;closed=true;KillTimer(window,81);
   RemoveWindowSubclass(reinterpret_cast<HWND>(header->defview),viewProc,0xC3);RemoveWindowSubclass(reinterpret_cast<HWND>(header->list),viewProc,0xC3);
-  InterlockedExchange(&wire->failed,0);InterlockedExchange(&wire->stopped,1);DestroyWindow(window);if(current==this)current=nullptr;releaseResources();
+  nv::session::publish(*wire,stopReply,engine&&engine->stopped);
+  DestroyWindow(window);if(current==this)current=nullptr;releaseResources();
  }
  void releaseResources(){
   // Preserve only this tiny inert tombstone and Filter's fail-open delegate.
@@ -75,7 +80,13 @@ struct Session {
   transfers.clear();engine.reset();view.Release();header.reset();if(wire){UnmapViewOfFile(wire);wire=nullptr;}
   for(auto*h:{&map.h,&owner.h,&ready.h,&ack.h})if(*h&&*h!=INVALID_HANDLE_VALUE){CloseHandle(*h);*h=nullptr;}
  }
- void stop(){if(!engine||closed)return;auto reply=engine->invoke(nv::Command::Stop);if(reply.success)finish();else{InterlockedExchange(&wire->failed,1);if(!engine->hasManaged())finish();}}
+ void stop(){
+  if(!engine||closed)return;
+  const auto reply=engine->invoke(nv::Command::Stop);
+  if(nv::session::accepted(reply)){finish(reply);return;}
+  InterlockedExchange(&wire->failed,1);
+  if(!engine->hasManaged())finish(reply); // release resources without a positive receipt
+ }
 };
 bool validTarget(const nv::Shared&s,HWND target){
  DWORD pid=0;auto tid=GetWindowThreadProcessId(target,&pid);

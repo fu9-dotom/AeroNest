@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "Protocol.h"
+#include "SessionHealth.hpp"
 #include "BatchTransfer.hpp"
 #include <exdisp.h>
 #include <servprov.h>
@@ -30,7 +31,7 @@ class Client {
   need(!shared_,"ALREADY_CONNECTED");need(BCryptGenRandom(nullptr,reinterpret_cast<PUCHAR>(&cookie_),sizeof(cookie_),BCRYPT_USE_SYSTEM_PREFERRED_RNG)>=0,"RANDOM_COOKIE");
   mapping_.h=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(Shared),mapping(cookie_).c_str());need(mapping_.h&&GetLastError()!=ERROR_ALREADY_EXISTS,"NEW_MAPPING");
   shared_=static_cast<Shared*>(MapViewOfFile(mapping_.h,FILE_MAP_ALL_ACCESS,0,0,sizeof(Shared)));need(shared_,"MAPPING");ZeroMemory(shared_,sizeof(Shared));
-  shared_->magic=Magic;shared_->size=sizeof(Shared);shared_->version=Version;shared_->cookie=cookie_;shared_->controllerPid=GetCurrentProcessId();shared_->controllerStart=start(GetCurrentProcess());shared_->heartbeat=LONG64(GetTickCount64());
+  shared_->magic=Magic;shared_->size=sizeof(Shared);shared_->version=Version;shared_->cookie=cookie_;shared_->controllerPid=GetCurrentProcessId();shared_->controllerStart=start(GetCurrentProcess());shared_->heartbeat=LONG64(session::activeMillis());
   ready_.h=CreateEventW(nullptr,TRUE,FALSE,event(cookie_,L"ready").c_str());ack_.h=CreateEventW(nullptr,FALSE,FALSE,event(cookie_,L"ack").c_str());need(ready_.h&&ack_.h,"EVENTS");
  }
 public:
@@ -51,14 +52,25 @@ public:
  Identity identity()const{return identity_;}
  bool connected()const noexcept{return connected_;}
  bool uncertain()const noexcept{return uncertain_;}
- bool restored()const noexcept{return shared_&&shared_->stopped==1&&!shared_->failed;}
- void heartbeat()noexcept{if(shared_&&!uncertain_)InterlockedExchange64(&shared_->heartbeat,LONG64(GetTickCount64()));}
+ bool restored()const noexcept{
+  return session::confirmed(shared_,cookie_,identity_,GetCurrentProcessId());
+ }
+ void heartbeat()noexcept{
+  if(shared_&&!shared_->stopped&&!uncertain_)InterlockedExchange64(&shared_->heartbeat,LONG64(session::activeMillis()));
+ }
  // A timeout is not a cancellation. Only a matching, stable receipt can clear
  // the pending serial; no subsequent command may overwrite that request slot.
  Reply pollReply(){
   Reply reply;if(!shared_||!inFlight_){reply.complete=true;reply.hr=E_INVALIDARG;return reply;}
   Result result{};bool read=false;for(int i=0;i<30;i++){auto before=InterlockedCompareExchange(&shared_->resultSequence,0,0);if(before&1)continue;MemoryBarrier();result=shared_->result;MemoryBarrier();if(before==InterlockedCompareExchange(&shared_->resultSequence,0,0)){read=true;break;}}
-  if(!read||result.serial!=inFlight_){reply.hr=E_PENDING;return reply;}
+  if(!read||result.serial!=inFlight_){
+   // A closed channel can no longer deliver a matching reply. Record only
+   // failure here; a verified terminal Stop is checked independently.
+   if(shared_->stopped||(target_.h&&WaitForSingleObject(target_.h,0)==WAIT_OBJECT_0)){
+    reply.complete=true;reply.hr=E_HANDLE;inFlight_=0;uncertain_=false;connected_=false;
+   }else reply.hr=E_PENDING;
+   return reply;
+  }
   reply.complete=true;reply.success=result.success!=0;reply.hr=result.hr;reply.targetHidden=result.targetHidden!=0;reply.othersUnchanged=result.othersUnchanged!=0;reply.rolledBack=result.rolledBack!=0;reply.originalStateVerified=result.originalStateVerified!=0;reply.token=result.token;reply.actual=result.actual;reply.nativeRequested=result.nativeRequested;reply.nativeAccepted=result.nativeAccepted;reply.visibleCount=result.visibleCount;
   if(!readPlacements(reply,result)){reply.complete=false;reply.success=false;reply.hr=E_INVALIDARG;}
   inFlight_=0;uncertain_=false;return reply;
@@ -80,7 +92,7 @@ public:
   auto result=dispatchRequest(std::move(request));
   // The terminal command includes the restore. A positive receipt means
   // shutdown() only has local cleanup left, even if the server is unwinding.
-  if(command==Command::Stop&&result.complete&&result.success&&result.othersUnchanged)connected_=false;
+  if(command==Command::Stop&&session::accepted(result))connected_=false;
   return result;
  }
  Reply hideBatch(const std::vector<Item>&items){return dispatchBatch(Command::HideBatch,items,{});}
@@ -91,7 +103,7 @@ private:
   return transfer::send(command,items,point,[this](auto request){return dispatchRequest(std::move(request));});
  }
 public:
- void shutdown()noexcept{if(connected_){if(!inFlight_)try{invoke(Command::Stop);}catch(...){}connected_=false;}if(hook_){UnhookWindowsHookEx(hook_);hook_=nullptr;}}
+ void shutdown()noexcept{if(connected_){if(!inFlight_&&shared_&&!shared_->stopped)try{invoke(Command::Stop);}catch(...){}connected_=false;}if(hook_){UnhookWindowsHookEx(hook_);hook_=nullptr;}}
  // Counter snapshots use the result seqlock; request dispatch remains private.
  Shared* diagnosticsWire()const noexcept{return shared_;}
 };

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(AeroNest VERSION 0.8.5 LANGUAGES CXX RC)
+project(AeroNest VERSION 0.8.6 LANGUAGES CXX RC)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "AeroNest requires MSVC and a Windows x64 toolchain.")
 endif()

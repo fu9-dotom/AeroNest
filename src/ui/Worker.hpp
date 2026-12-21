@@ -332,14 +332,25 @@ public:
   // finish during native restoration, not after it. Still join in stop().
   if(command==native_v3::Command::Stop)interruptPixelJobs();
   Result r;r.identity=client_.identity();QElapsedTimer t;t.start();
-  r.receipt=client_.invoke(command);r.milliseconds=t.elapsed();counters(r);done(r);
+  // The lease may have restored the entire desktop while this process was
+  // suspended. Do not send a second Stop to an already-closed session.
+  const bool closing=command==native_v3::Command::Stop;
+  const bool alreadyRestored=closing&&client_.restored();
+  if(!alreadyRestored)r.receipt=client_.invoke(command);
+  // A watchdog Stop can also win the race between checking and dispatch.
+  // E_HANDLE alone, or a destroyed window, is never evidence of restoration.
+  if(alreadyRestored||(closing&&!r.receipt.success&&client_.restored())){
+   r.receipt={};r.receipt.complete=r.receipt.success=r.receipt.othersUnchanged=true;
+   r.receipt.hr=S_OK;
+  }
+  r.milliseconds=t.elapsed();counters(r);done(r);
  }
  void reconcile(std::function<void(bool,bool,Result)>done){
-  Result result;result.identity=client_.identity();const bool restored=client_.restored();
+  Result result;result.identity=client_.identity();
   if(client_.uncertain())result.receipt=client_.pollReply();
   // No new request is dispatched by this read-only poll. A matching late ACK
   // clears the original slot, or a verified lease Stop confirms restoration.
-  done(restored,!client_.uncertain(),result);
+  done(client_.restored(),!client_.uncertain(),result);
  }
  void stop(std::function<void()>done){
   interruptPixelJobs();

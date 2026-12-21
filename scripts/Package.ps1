@@ -46,5 +46,5 @@ Copy-Item -LiteralPath (Join-Path $root 'scripts/Check-AeroNest.cmd') -Destinati
 [IO.File]::WriteAllText((Join-Path $Destination 'qt.conf'),"[Paths]`r`nPrefix=.`r`nPlugins=.`r`n",[Text.Encoding]::ASCII)
 $files=[ordered]@{}
 foreach($p in Get-ChildItem -LiteralPath $Destination -File -Recurse){$relative=$p.FullName.Substring([IO.Path]::GetFullPath($Destination).TrimEnd('\').Length+1).Replace('\','/');$files[$relative]=(Get-FileHash -LiteralPath $p.FullName).Hash}
-[ordered]@{application='AeroNest';version='0.8.5';platform='windows-x64';files=$files}|ConvertTo-Json -Depth 5|Set-Content -LiteralPath (Join-Path $Destination 'manifest.json') -Encoding UTF8
+[ordered]@{application='AeroNest';version='0.8.6';platform='windows-x64';files=$files}|ConvertTo-Json -Depth 5|Set-Content -LiteralPath (Join-Path $Destination 'manifest.json') -Encoding UTF8
 'PACKAGE=PASS PERSONAL_CONFIGURATION=NONE EXISTING_RELEASES=UNCHANGED'

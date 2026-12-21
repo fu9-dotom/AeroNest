@@ -919,7 +919,7 @@ class App final:public QObject {
    reconcileTimer_.start(r.milliseconds>=250?80:300);
    telemetry();return;
   }
-  if(ack.success&&ack.othersUnchanged){finishClose();return;}
+  if(ack.success&&ack.othersUnchanged&&ack.hr==S_OK){finishClose();return;}
   const bool busy=!ack.success&&ack.hr==E_PENDING;
   // A settled failure with an explicitly verified original state can
   // be retried once. Unknown outcomes and identity mismatches cannot.
@@ -1058,13 +1058,17 @@ public:
      terminalPending_=false;
      event(QStringLiteral("late-exit-receipt"),r);
      if(!identityEqual(inventory_.identity,r.identity)){exitUnconfirmed();return;}
-     if(restored&&!r.receipt.complete){finishClose();return;}
+     // A verified terminal restore supersedes an earlier failed command;
+     // a late failure on its own still keeps the cards and offers retry.
+     if(restored){finishClose();return;}
      if(!r.receipt.complete){exitUnconfirmed();return;}
      finishRestoreAttempt(r);return;
     }
     reconciled_=true;closeRequested_=true;restoring_=false;model_->startClosing();
     event(QStringLiteral("late-native-reconciliation"),r);
-    if(restored){finishClose();return;}status_=QStringLiteral("late-ack-restore-required");if(memo_&&!memoFlushedForNativeClose_)prepareMemoClose();else idle();
+    if(restored&&identityEqual(inventory_.identity,r.identity)){finishClose();return;}
+    if(restored){exitUnconfirmed();return;}
+    status_=QStringLiteral("late-ack-restore-required");if(memo_&&!memoFlushedForNativeClose_)prepareMemoClose();else idle();
    });});});
   });
   if(!args_.ready.isEmpty()){
@@ -1102,11 +1106,11 @@ static qint64 beforeMainMs(){
 }
 int main(int argc,char**argv){
  const auto beforeMain=beforeMainMs();QElapsedTimer mainTimer;mainTimer.start();
- QApplication app(argc,argv);app.setQuitOnLastWindowClosed(false);app.setApplicationName(QStringLiteral("AeroNest"));app.setApplicationVersion(QStringLiteral("0.8.5"));
+ QApplication app(argc,argv);app.setQuitOnLastWindowClosed(false);app.setApplicationName(QStringLiteral("AeroNest"));app.setApplicationVersion(QStringLiteral("0.8.6"));
  try{
   const QStringList a=app.arguments();v3ui::Arguments args;QString check;
   for(int i=1;i<a.size();i++){
-   if(a[i]==u"--version"){fprintf(stdout,"AeroNest 0.8.5 (Windows x64)\n");return 0;}
+   if(a[i]==u"--version"){fprintf(stdout,"AeroNest 0.8.6 (Windows x64)\n");return 0;}
    if(a[i]==u"--help"){fprintf(stdout,"AeroNest [--config ABSOLUTE_JSON] [--self-check ABSOLUTE_REPORT_JSON]\n");return 0;}
    QString*v=nullptr;
    if(a[i]==u"--bridge")v=&args.bridge;else if(a[i]==u"--bridge-sha")v=&args.sha;else if(a[i]==u"--config")v=&args.config;

@@ -10,7 +10,7 @@
 #include <array>
 #include <type_traits>
 namespace native_v3 {
-constexpr ULONG Version=6,Wire=0xCADA5946;
+constexpr ULONG Version=7,Wire=0xCADA5946;
 constexpr ULONGLONG Magic=0x434152444E415436ULL;
 constexpr UINT CommandMessage=WM_APP+0x603,RefreshMessage=WM_APP+0x604,NotificationMessage=WM_APP+0x605;
 // BatchMax is the size of one transport frame, not the capacity of a card or drop.
