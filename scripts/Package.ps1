@@ -5,7 +5,7 @@ $env:TEMP=Join-Path ([IO.Path]::GetFullPath($BuildDirectory)) 'temp';$env:TMP=$e
 if(Test-Path -LiteralPath $Destination){throw 'Choose a NEW destination; existing releases are never overwritten.'}
 $out=Join-Path $BuildDirectory 'Release';$deploy=Join-Path $QtRoot 'bin/windeployqt.exe'
 if(!(Test-Path -LiteralPath $deploy)){throw 'Qt windeployqt.exe is required.'}
-$productionFiles='AeroNest.exe','NativeCardsV3Bridge.dll','NativeLayoutUtility.exe','ElaWidgetTools.dll'
+$productionFiles='AeroNest.exe','AeroNestStatus.exe','NativeCardsV3Bridge.dll','NativeLayoutUtility.exe','ElaWidgetTools.dll'
 foreach($name in $productionFiles){if(!(Test-Path -LiteralPath (Join-Path $out $name))){throw ('Missing production build output: '+$name)}}
 [void][IO.Directory]::CreateDirectory($Destination)
 foreach($name in $productionFiles){Copy-Item -LiteralPath (Join-Path $out $name) -Destination $Destination}
@@ -15,8 +15,8 @@ if(!$env:VCINSTALLDIR -and (Test-Path -LiteralPath $vswhere)){$vs=(& $vswhere -l
 & $deploy --release --no-translations --dir $Destination (Join-Path $Destination 'AeroNest.exe')
 if($LASTEXITCODE){exit $LASTEXITCODE}
 # Native system TLS for the optional city lookup; do not rely on the Qt SDK's plugin path.
-foreach($part in 'Qt6Network.dll','tls/qschannelbackend.dll'){
- if(!(Test-Path -LiteralPath (Join-Path $Destination $part))){throw "Missing network runtime: $part"}
+foreach($part in 'Qt6Network.dll','Qt6Svg.dll','tls/qschannelbackend.dll'){
+ if(!(Test-Path -LiteralPath (Join-Path $Destination $part))){throw "Missing Qt runtime: $part"}
 }
 # windeployqt may copy the redistributable installer rather than app-local
 # DLLs. A portable ZIP needs the release x64 CRT beside the executable.
@@ -31,8 +31,11 @@ if((Test-Path -LiteralPath $icu) -and (Test-Path -LiteralPath $systemIcu) -and (
 Copy-Item -LiteralPath (Join-Path $root 'resources/app.ico') -Destination (Join-Path $Destination 'app.ico')
 $publicDocs=@(
  'README.md','CHANGELOG.md','resources/AeroNest.svg',
- 'docs/USAGE.md','docs/BUILD.md',
- 'docs/images/desktop.png','docs/images/tabs.png','docs/images/appearance.png'
+ 'docs/USAGE.md','docs/BUILD.md','docs/CODEX.md','docs/TRANSLATION.md',
+ 'docs/images/desktop.png','docs/images/tabs.png','docs/images/appearance.png',
+ 'docs/images/studio.png','docs/images/island-scale.png','docs/images/island.png','docs/images/tools.png',
+ 'docs/images/usage.png','docs/images/components.png',
+ 'docs/images/formation.png','docs/images/history.png','docs/images/costs.png'
 )
 foreach($name in $publicDocs){
  $to=Join-Path $Destination $name
@@ -41,6 +44,8 @@ foreach($name in $publicDocs){
 }
 Copy-Item -LiteralPath (Join-Path $root 'THIRD-PARTY-NOTICES.md') -Destination $Destination
 Copy-Item -LiteralPath (Join-Path $root 'LICENSES') -Destination $Destination -Recurse
+$webLicense=Join-Path $BuildDirectory 'webview/LICENSE.txt'
+if(Test-Path -LiteralPath $webLicense){Copy-Item -LiteralPath $webLicense -Destination (Join-Path $Destination 'LICENSES/WebView2.txt')}
 $elaLicenses=Join-Path $Destination 'LICENSES/ElaWidgetTools';$fluentLicenses=Join-Path $Destination 'LICENSES/FluentSystemIcons'
 [void][IO.Directory]::CreateDirectory($elaLicenses);[void][IO.Directory]::CreateDirectory($fluentLicenses)
 Copy-Item -LiteralPath (Join-Path $root 'third_party/ElaWidgetTools/LICENSE') -Destination $elaLicenses
@@ -51,5 +56,5 @@ Copy-Item -LiteralPath (Join-Path $root 'scripts/Check-AeroNest.cmd') -Destinati
 [IO.File]::WriteAllText((Join-Path $Destination 'qt.conf'),"[Paths]`r`nPrefix=.`r`nPlugins=.`r`n",[Text.Encoding]::ASCII)
 $files=[ordered]@{}
 foreach($p in Get-ChildItem -LiteralPath $Destination -File -Recurse){$relative=$p.FullName.Substring([IO.Path]::GetFullPath($Destination).TrimEnd('\').Length+1).Replace('\','/');$files[$relative]=(Get-FileHash -LiteralPath $p.FullName).Hash}
-[ordered]@{application='AeroNest';version='0.8.9';platform='windows-x64';files=$files}|ConvertTo-Json -Depth 5|Set-Content -LiteralPath (Join-Path $Destination 'manifest.json') -Encoding UTF8
+[ordered]@{application='AeroNest';version='1.0.0';platform='windows-x64';files=$files}|ConvertTo-Json -Depth 5|Set-Content -LiteralPath (Join-Path $Destination 'manifest.json') -Encoding UTF8
 'PACKAGE=PASS PERSONAL_CONFIGURATION=NONE EXISTING_RELEASES=UNCHANGED'

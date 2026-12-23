@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <ole2.h>
 #include <shlobj.h>
+#include <shellapi.h>
 #include <atlbase.h>
 #include <uiautomation.h>
 #include <QApplication>
@@ -46,6 +47,11 @@ static bool over(POINT p,HWND w){const HWND hit=WindowFromPoint(p);return hit==w
 #include "MemoStore.hpp"
 #include "WeekPanel.hpp"
 #include "CityDialog.hpp"
+#include <QDesktopServices>
+#include "studio/rail/Runtime.hpp"
+#include "studio/rail/Visibility.hpp"
+#include "studio/Island.hpp"
+#include "studio/StudioWindow.hpp"
 
 namespace v3ui {
 struct Arguments {QString bridge,sha,config,ready,result;};
@@ -125,6 +131,7 @@ class App final:public QObject {
  #include "MemoApp.inc"
  #include "WidgetApp.inc"
  #include "TabApp.inc"
+ #include "StudioApp.inc"
  template<class F>void work(F f){QMetaObject::invokeMethod(worker_,std::move(f),Qt::QueuedConnection);}
  template<class F>void gui(F f){QMetaObject::invokeMethod(this,std::move(f),Qt::QueuedConnection);}
  static std::set<std::string>ids(const Inventory&i){std::set<std::string>s;for(auto&v:i.entries)s.insert(v.first);return s;}
@@ -243,6 +250,7 @@ class App final:public QObject {
   }telemetry();
  }
  void foldAll(bool collapsed){
+  if(island_&&collapsed)island_->setExpanded(false);
   if(weekPanel_&&weekPanel_->isVisible())weekPanel_->setCollapsed(collapsed);
   if(memoReady())for(auto&[id,w]:memoCards_)w->setCollapsed(collapsed);
   if(!productivityReady()||!deleteWindowsReady())return;
@@ -256,7 +264,7 @@ class App final:public QObject {
   return {abs(QCoreApplication::applicationFilePath()),QStringLiteral("--bridge \"%1\" --bridge-sha \"%2\" --config \"%3\"").arg(abs(args_.bridge),args_.sha,abs(args_.config)),
    abs(dir),abs(QFileInfo::exists(icon)?icon:QCoreApplication::applicationFilePath())};
  }
- void showSettings(){
+ void showClassicSettings(){
   if(!productivityReady()&&!memoReady())return;
   if(!settings_||!settings_->isVisible()){
    if(!startupPref_)startupPref_=std::make_unique<productivity::StartupPreference>(launchSpec());
@@ -287,7 +295,7 @@ class App final:public QObject {
  QJsonObject productivityDiagnostics()const{
   auto* icon=tray_?tray_->findChild<QSystemTrayIcon*>():nullptr;const auto r=icon?icon->geometry():QRect();
   return {{"tray",QJsonObject{{"requestedVisible",bool(tray_)},{"available",QSystemTrayIcon::isSystemTrayAvailable()},{"visible",tray_&&tray_->visible()},{"geometry",QJsonArray{r.x(),r.y(),r.width(),r.height()}}}},
-   {"searchVisible",search_&&search_->isVisible()},{"settingsVisible",settings_&&settings_->isVisible()},{"sort",lastSort_},{"locatedItemId",locatedId_}};
+   {"searchVisible",search_&&search_->isVisible()},{"settingsVisible",(settings_&&settings_->isVisible())||(studioWindow_&&studioWindow_->isVisible())},{"sort",lastSort_},{"locatedItemId",locatedId_}};
  }
  void render(){
   if(!model_||hydrating_)return;
@@ -877,8 +885,10 @@ class App final:public QObject {
   // windows. Schedule only one read, after the burst, on the existing STA.
   if(wakeQueued_||closeRequested_||memoClosing_||stopping_||desktopPaused_)return;
   wakeQueued_=true;
+  suspendRail();
   QTimer::singleShot(420,this,[this]{
    wakeQueued_=false;
+   syncRail();
    if(!model_||closeRequested_||memoClosing_||stopping_||restoring_||desktopPaused_||
       model_->blocked()||model_->closing()||resyncCancel_)return;
    const auto view=inventory_.identity;
@@ -1025,7 +1035,8 @@ class App final:public QObject {
   exitUi_.begin(tray_.get());
   exitNeedsRetry_=false;exitRetryUsed_=false;
   if(closeRequested_){if(!restoring_){restoreBusyDeadline_=0;idle();}else telemetry();return;}
-  if(search_)search_->hide();if(settings_)settings_->hide();closeWeekEditors();
+  stopRail();
+  if(search_)search_->hide();if(settings_)settings_->hide();if(studioWindow_)studioWindow_->hide();closeWeekEditors();
   if(deleteDialog_)deleteDialog_->reject();if(deletion_&&!deletion_->serial)deletion_.reset();
   if(editDialog_)editDialog_->close();if(appearanceDialog_)appearanceDialog_->close();
   captureGeometry();geometryCloseDeadline_=clock_.elapsed()+1500;closeRequested_=true;if(model_)model_->startClosing();status_=QStringLiteral("closing-await-restore");telemetry();idle();
@@ -1186,6 +1197,7 @@ public:
   const auto appearance=native_card_ui::AppearanceStore::load(appearancePath_,catalog_);
   appearances_=appearance.settings;appearanceLoadError_=appearance.error;
   initWidgets();
+  initStudio();
   for(const auto& c:loaded_.layout.cards)for(const auto& item:loaded_.membership.rows.at(c.id.toStdString()))hydrate_.push_back(item);
   setupMemo();
   worker_=new Worker;
@@ -1227,6 +1239,7 @@ public:
    telemetryTimer_.setInterval(500);connect(&telemetryTimer_,&QTimer::timeout,this,[this]{telemetry();});telemetryTimer_.start();
   }
   geometryTimer_.setInterval(300);connect(&geometryTimer_,&QTimer::timeout,this,[this]{
+   if(railRuntime_)syncRail();
    if(!mutableNow())return;captureGeometry();if(model_->geometryDirty())model_->persistGeometry();
   });geometryTimer_.start();
   inventoryTimer_.setInterval(6000);connect(&inventoryTimer_,&QTimer::timeout,this,[this]{
@@ -1259,11 +1272,11 @@ static qint64 beforeMainMs(){
 }
 int main(int argc,char**argv){
  const auto beforeMain=beforeMainMs();QElapsedTimer mainTimer;mainTimer.start();
- QApplication app(argc,argv);app.setQuitOnLastWindowClosed(false);app.setApplicationName(QStringLiteral("AeroNest"));app.setApplicationVersion(QStringLiteral("0.8.9"));
+ QApplication app(argc,argv);app.setQuitOnLastWindowClosed(false);app.setApplicationName(QStringLiteral("AeroNest"));app.setApplicationVersion(QStringLiteral("1.0.0"));
  try{
   const QStringList a=app.arguments();v3ui::Arguments args;QString check;
   for(int i=1;i<a.size();i++){
-   if(a[i]==u"--version"){fprintf(stdout,"AeroNest 0.8.9 (Windows x64)\n");return 0;}
+   if(a[i]==u"--version"){fprintf(stdout,"AeroNest 1.0.0 (Windows x64)\n");return 0;}
    if(a[i]==u"--help"){fprintf(stdout,"AeroNest [--config ABSOLUTE_JSON] [--self-check ABSOLUTE_REPORT_JSON]\n");return 0;}
    QString*v=nullptr;
    if(a[i]==u"--bridge")v=&args.bridge;else if(a[i]==u"--bridge-sha")v=&args.sha;else if(a[i]==u"--config")v=&args.config;

@@ -41,8 +41,27 @@ class LeaseWatch {
  static constexpr ULONGLONG timeout = 5000, grace = 1500;
  ULONGLONG lastTick_, graceStart_ = 0;
  bool waiting_ = false;
+ bool cleanupInProgress_ = false, retryPending_ = false;
+ ULONGLONG failureTime_ = 0;
 public:
  explicit LeaseWatch(ULONGLONG now = activeMillis()) noexcept : lastTick_(now) {}
+ // Timer cleanup is terminal, unlike an explicit Stop that a live user can retry.
+ // Bound attempts even if the owner has already exited or the view is changing.
+ bool beginCleanup(ULONGLONG now, ULONGLONG beat, bool ownerAlive, bool recovery) noexcept {
+  if (cleanupInProgress_) return false;
+  if (retryPending_) {
+   if (now < failureTime_ || now - failureTime_ < grace) return false;
+  } else if (!expired(now, beat, ownerAlive, recovery)) return false;
+  cleanupInProgress_ = true; // Guard reentrant timer delivery during the native call.
+  return true;
+ }
+ bool deferOnce(ULONGLONG now) noexcept {
+  if (retryPending_ || !cleanupInProgress_) return false;
+  retryPending_ = true;
+  failureTime_ = now;
+  cleanupInProgress_ = false;
+  return true;
+ }
  bool expired(ULONGLONG now, ULONGLONG beat, bool ownerAlive, bool recovery) noexcept {
   if (!ownerAlive || recovery) return true;
   const bool delayed = now > lastTick_ && now - lastTick_ > timeout;

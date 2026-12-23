@@ -110,6 +110,7 @@
  void updatePageControls(){
   if(search_&&search_->isVisible())updateSearch();
   if(settings_&&settings_->isVisible())settings_->setCards(settingsChoices());
+  refreshStudio();
   telemetry();
  }
  bool tabAction(const Id& source,TabAction action,const QString& target={},QString* error=nullptr){

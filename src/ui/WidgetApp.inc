@@ -177,11 +177,13 @@
   model_->invalidateEdits();
   if(search_&&search_->isVisible())updateSearch();
   if(settings_&&settings_->isVisible())settings_->setCards(settingsChoices());
+  refreshStudio();
   return true;
  }
  void syncWeekAction(){
   if(weekCheck_){QSignalBlocker guard(weekCheck_);weekCheck_->setChecked(weekPanel_&&weekPanel_->isVisible());}
   if(settings_&&settings_->isVisible())settings_->setCards(settingsChoices());
+  refreshStudio();
  }
  void closeWeekEditors(){
   if(weekAppearance_&&weekAppearance_->isVisible())weekAppearance_->reject();
@@ -243,6 +245,7 @@
   if(!tray_||widgetsStarted_)return;
   widgetsStarted_=true;
   auto* menu=tray_->menu();
+  startStudio(menu);
   auto* check=new QAction(QStringLiteral("时钟与周历"),menu);
   check->setObjectName("trayWeekPanel");weekCheck_=check;check->setCheckable(true);
   menu->insertAction(menu->findChild<QAction*>("traySettings"),check);
@@ -256,5 +259,6 @@
   if(firstLayout_)maybeSeedMemo();
  }
  void releaseWidgets(){
+  releaseStudio();
   closeWeekEditors();cityPicker_.reset();weekAppearance_.reset();weekPanel_.reset();
  }

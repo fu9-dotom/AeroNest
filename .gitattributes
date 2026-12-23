@@ -5,6 +5,10 @@
 *.inc text eol=lf
 *.md text eol=lf
 *.cmake text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.js text eol=lf
+*.json text eol=lf
 *.ps1 text eol=crlf
 *.cmd text eol=crlf
 *.ico binary

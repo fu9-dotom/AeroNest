@@ -1,6 +1,34 @@
 # Third-party components
 
-AeroNest uses dynamically linked Qt 6.10.3 (Core, Gui, Widgets, Network and deployed plugins). Qt source and build instructions: https://code.qt.io/cgit/qt/qtbase.git/?h=v6.10.3 . Qt licensing: https://doc.qt.io/qt-6.10/licensing.html . The Qt LGPLv3/GPL texts and third-party terms are in LICENSES/. These files describe third-party components, not a newly selected license for AeroNest itself.
+### Workspace references and optional services
+
+- [Toprail](https://github.com/CuO-kokomi/toprail): design, [Windows backdrop architecture](https://github.com/CuO-kokomi/toprail/blob/c735b050e2010fe6fa0e76bbf68ad4389eead38c/crates/toprail-platform/src/windows_backdrop.rs) and local status format reference. The glass surface is independently implemented in C++/WinRT and Qt. This package does not include a Toprail binary or require a running Toprail installation.
+- [Google Translate](https://translate.google.com/) and [MyMemory](https://mymemory.translated.net/doc/spec.php) by Translated: optional online machine translation. No translation service is contacted on opening the panel.
+- [LM Studio](https://lmstudio.ai/docs/developer/openai-compat/chat-completions) and [Ollama](https://docs.ollama.com/api/chat): optional locally operated model services. No model or server is bundled.
+- [DeepSeek](https://api-docs.deepseek.com/) and [OpenAI](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/): optional API services for translation with the user's own API key. Usage charges may apply. Review the [workspace guide](docs/CODEX.md) and the selected service's terms before submitting text.
+- [Git for Windows](https://gitforwindows.org/) is optional for detailed repository status. AeroNest does not redistribute it.
+
+### Agent marks
+
+AeroNest uses these original assets only to identify the corresponding integrations. They are embedded locally, are not AeroNest branding and remain the property of their respective owners. No affiliation or endorsement is implied.
+
+- Codex: [OpenAI](https://openai.com/brand/), white OpenAI Blossom from the [OpenAI brand kit](https://assets.ctfassets.net/kftzwdyauwt9/1HZOG40P2AQ264b9J2jklX/c16adce3ceff2f2c98669a1c5e100dd9/OpenAI-logos.zip) (PNG).
+- Claude Code: [Claude official site icon](https://claude.com/icon.png) by Anthropic.
+- Antigravity: [Google Antigravity logo](https://antigravity.google/assets/image/antigravity-logo.png).
+- Hermes: [Hermes Agent](https://hermesagent.com/), [official site icon](https://web-assets.nousresearch.com/marketing/c4633ba9c7a6b3ed2eebe9b054bef96733aa7f23/assets/hermes-agent/icon.png) by Nous Research.
+- DeepSeek Harness: [DeepSeek site icon](https://www.deepseek.com/favicon.ico).
+
+## Optional settings host: Microsoft Edge WebView2
+
+The default native settings panel does not use a browser. With AERONEST_WEBVIEW2_PACKAGE, the Windows x64 executable links the static
+WebView2 loader from Microsoft.Web.WebView2 1.0.4402.50. The WebView2 browser
+runtime is not redistributed. The package includes the SDK license as
+`LICENSES/WebView2.txt` when built with this option. Source of the unmodified
+SDK: https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4402.50 .
+
+## Qt
+
+AeroNest uses dynamically linked Qt 6.10.3 (Core, Gui, Widgets, Network, Qt SVG and deployed plugins). Qt source and build instructions: https://code.qt.io/cgit/qt/qtbase.git/?h=v6.10.3 . Qt licensing: https://doc.qt.io/qt-6.10/licensing.html . The Qt LGPLv3/GPL texts and third-party terms are in LICENSES/. These files describe third-party components, not a newly selected license for AeroNest itself.
 
 Windows system ICU (icuuc.dll/icu.dll) is supplied by Windows and is not copied from the author’s OS. Microsoft Visual C++ app-local runtime components deployed by the Qt tool remain Microsoft components; redistribution information: https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files .
 

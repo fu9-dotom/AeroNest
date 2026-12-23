@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <windowsx.h>
 #include <shellapi.h>
@@ -496,6 +496,7 @@ public:
     void setDeleteRequestHandler(std::function<void()> handler) { deleteRequest_=std::move(handler); }
     void setRenameRequestHandler(std::function<void()> handler) { renameRequest_=std::move(handler); }
     const card_appearance::Settings& appearance() const noexcept { return appearance_; }
+    void refreshFinish() { if(window_&&!failure_&&!inQuit_)queueHoverPaint(); }
     void beginAppearancePreview() {
         if(!options_.grid&&!appearancePreview_){appearancePreview_=true;appearanceScroll_=offset_;}
     }
@@ -955,26 +956,40 @@ private:
             if(pinRequest_)AppendMenuW(menu,MF_STRING|(pinned_?MF_CHECKED:0)|(pinPending_?MF_GRAYED:0),13,pinned_?L"取消固定":L"固定位置和大小");
             appendDockMenu(menu);
             if(appearanceRequest_)AppendMenuW(menu,MF_STRING,5,L"外观设置…");
+            AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
             if(createRequest_)AppendMenuW(menu,MF_STRING,6,L"新建卡片…");
+            // Attach first so DestroyMenu(root) owns each child. In low-resource
+            // situations append in place instead of losing a command.
+            auto submenu=[menu](const wchar_t* title){
+                const HMENU child=CreatePopupMenu();
+                if(child&&AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(child),title))return child;
+                if(child)DestroyMenu(child);
+                return menu;
+            };
             const auto choices=tabRequest_&&joinChoices_?joinChoices_():card_tabs::Labels{};
+            HMENU pageMenu=menu;
             if(tabRequest_){
-                AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
-                AppendMenuW(menu,MF_STRING,15,L"新建标签页…");
-                if(!choices.isEmpty())appendPages(menu,L"合并为标签页",choices,JoinStart,-1);
+                pageMenu=submenu(L"标签页");
+                AppendMenuW(pageMenu,MF_STRING,15,L"新建标签页…");
+                if(!choices.isEmpty())appendPages(pageMenu,L"合并为标签页",choices,JoinStart,-1);
                 if(tabs_.grouped()){
-                    appendPages(menu,L"切换标签页",tabs_.labels,PageStart,tabs_.current);
-                    appendTabPosition(menu);
-                    AppendMenuW(menu,MF_STRING,16,L"拆出当前页");
-                    if(tabs_.labels.size()>2)AppendMenuW(menu,MF_STRING,17,L"全部拆分");
+                    appendPages(pageMenu,L"切换标签页",tabs_.labels,PageStart,tabs_.current);
+                    appendTabPosition(pageMenu);
+                    AppendMenuW(pageMenu,MF_SEPARATOR,0,nullptr);
+                    AppendMenuW(pageMenu,MF_STRING,16,L"拆出当前页");
+                    if(tabs_.labels.size()>2)AppendMenuW(pageMenu,MF_STRING,17,L"全部拆分");
                 }
             }
-            if(renameRequest_)AppendMenuW(menu,MF_STRING,7,tabs_.grouped()?L"重命名当前页…":L"重命名…");
-            if(deleteRequest_)AppendMenuW(menu,MF_STRING,8,tabs_.grouped()?L"删除当前页…":L"删除卡片…");
-            if(tabRequest_)AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
-            if(sortName_)AppendMenuW(menu,MF_STRING,9,L"按名称排序");
-            if(sortType_)AppendMenuW(menu,MF_STRING,10,L"按类型排序");
+            const auto editMenu=tabs_.grouped()?pageMenu:menu;
+            if(editMenu!=menu&&(renameRequest_||deleteRequest_))AppendMenuW(editMenu,MF_SEPARATOR,0,nullptr);
+            if(renameRequest_)AppendMenuW(editMenu,MF_STRING,7,tabs_.grouped()?L"重命名当前页…":L"重命名…");
+            if(deleteRequest_)AppendMenuW(editMenu,MF_STRING,8,tabs_.grouped()?L"删除当前页…":L"删除卡片…");
+            const auto sortMenu=sortName_&&sortType_?submenu(L"排序方式"):menu;
+            if(sortName_)AppendMenuW(sortMenu,MF_STRING,9,L"按名称排序");
+            if(sortType_)AppendMenuW(sortMenu,MF_STRING,10,L"按类型排序");
             if(searchRequest_)AppendMenuW(menu,MF_STRING,11,L"搜索…");
-            if(settingsRequest_)AppendMenuW(menu,MF_STRING,12,L"设置…");
+            AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+            if(settingsRequest_)AppendMenuW(menu,MF_STRING,12,L"设置中心…");
             AppendMenuW(menu,MF_STRING,4,L"退出 AeroNest");
             inMenu_=true;
             const UINT selected=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTBUTTON,

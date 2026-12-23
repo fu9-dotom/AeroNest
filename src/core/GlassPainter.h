@@ -247,7 +247,9 @@ inline void drawGlassCard(QPainter &p, const QRectF &bounds, qreal phase,
                 card_visual::shortcutHighlight(p,area,ink,hot,selected,pressing&&i==selectedIndex);
             }
             card_visual::iconTile(p,tile,appearance);
-            drawOriginal(p,centered(tile.center(),glyph,glyph),icons.at(i));
+            const qreal factor=card_visual::finish.lift?(pressing&&i==selectedIndex?.94:1.+.065*hot):1.;
+            const qreal size=qBound(28.,glyph*card_visual::finish.scale*factor,51.);
+            drawOriginal(p,centered(tile.center(),size,size),icons.at(i));
             if(!lines.isEmpty()) {
                 p.save();p.setClipRect(label,Qt::IntersectClip);
                 for(int line=0;line<lines.size();++line)

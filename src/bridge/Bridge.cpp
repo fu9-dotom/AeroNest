@@ -24,7 +24,7 @@ struct Session {
     if(self->engine->notificationPending())self->engine->finishNotification();
     const auto heartbeat=ULONGLONG(InterlockedCompareExchange64(&self->wire->heartbeat,0,0));
     const bool alive=WaitForSingleObject(self->owner.h,0)==WAIT_TIMEOUT;
-    if(self->lease.expired(nv::session::activeMillis(),heartbeat,alive,self->engine->needsRecovery()))self->stop();
+    if(self->lease.beginCleanup(nv::session::activeMillis(),heartbeat,alive,self->engine->needsRecovery()))self->stop();
    }return 0;}
    if(msg==WM_NCDESTROY){self->window=nullptr;self->closed=true;if(self->wire)nv::session::destroyed(*self->wire);if(current==self)current=nullptr;}
   }catch(...){InterlockedExchange(&self->wire->failed,1);}
@@ -82,10 +82,18 @@ struct Session {
  }
  void stop(){
   if(!engine||closed)return;
-  const auto reply=engine->invoke(nv::Command::Stop);
+  nv::Reply reply;
+  try{reply=engine->invoke(nv::Command::Stop);}
+  catch(...){reply.hr=E_FAIL;}
+  if(closed||!wire)return;
   if(nv::session::accepted(reply)){finish(reply);return;}
   InterlockedExchange(&wire->failed,1);
-  if(!engine->hasManaged())finish(reply); // release resources without a positive receipt
+  if(engine->hasManaged()&&lease.deferOnce(nv::session::activeMillis()))return;
+  // The owner is gone or its lease is unusable. Do not cycle through another
+  // model refresh every 250 ms. Leave the desktop interactive, never claim a
+  // successful readback and use the same teardown as the normal Stop path.
+  engine->retireUnverified();
+  finish(reply);
  }
 };
 bool validTarget(const nv::Shared&s,HWND target){

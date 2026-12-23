@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; object-src 'none'; form-action 'none'; frame-src 'none'; base-uri 'none'; connect-src 'none'">
+<title>AeroNest 设置中心</title>
+<style>/*@css*/</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" class="defs">
+    <defs>
+     <linearGradient id="skyBlue" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#94cdf7"/><stop offset=".48" stop-color="#cee5f5"/><stop offset=".76" stop-color="#feedd6"/><stop offset="1" stop-color="#aec9ee"/></linearGradient>
+     <linearGradient id="far" x2=".04" y2="1"><stop stop-color="#8cafd4"/><stop offset=".95" stop-color="#dee7f1"/></linearGradient>
+     <linearGradient id="closer" x2=".12" y2="1"><stop stop-color="#6393be"/><stop offset="1" stop-color="#acd2e4"/></linearGradient>
+     <linearGradient id="blue" x2=".06" y2="1"><stop stop-color="#276498"/><stop offset="1" stop-color="#80acca"/></linearGradient>
+     <linearGradient id="lake" x2="0" y2="1"><stop stop-color="#d7e9ed"/><stop offset="1" stop-color="#70a4c7"/></linearGradient>
+     <radialGradient id="light"><stop stop-color="#fff6cd"/><stop offset="1" stop-color="#ffe8c3" stop-opacity="0"/></radialGradient>
+    </defs>
+    <g id="mountains" visibility="visible">
+     <rect width="800" height="240" fill="url(#skyBlue)"/>
+     <ellipse cx="590" cy="130" rx="154" ry="137" fill="url(#light)"/>
+     <circle cx="600" cy="104" r="20" fill="#fffae5"/>
+     <path fill="#fff" opacity=".33" d="M0 85Q31 71 78 78Q87 67 130 76L234 91H0M660 71Q716 56 755 58L800 52V72Z"/>
+     <path fill="url(#far)" d="M0 103L91 117 143 97 166 101 188 96 224 117 239 113 257 122 291 118 369 144 418 112 427 119 467 98 484 115 498 112 543 146 580 143 597 126 611 136 662 96 683 98 712 79 735 85 770 71 800 85V230H0Z"/>
+     <path fill="#f6f7fa" opacity=".66" d="M383 135L418 112 425 119 466 98 480 111 469 106 459 110 451 109 436 120 428 124 418 119ZM145 97L165 101 188 96 209 109 187 102 171 108Z"/>
+     <path fill="url(#closer)" d="M0 85L24 77 50 86 78 72 86 70 99 60 107 62 126 77 139 79 166 103 182 104 235 135 257 136 272 144 305 143 344 149 373 161 446 166 494 151 531 154 558 144 587 144 643 126 683 103 713 109 750 86 774 93 800 76V218H0Z"/>
+     <path fill="#d7edf7" d="M46 91L78 72 86 70 99 60 107 62 126 77 139 79 164 102 139 88 130 89 117 79 106 77 97 67 88 78 85 77 80 82 74 80Z"/>
+     <path fill="url(#blue)" d="M0 107L43 96 69 101 88 107 105 118 124 118 202 149 221 147 289 169 357 181 384 192 521 188 577 164 636 157 668 139 698 128 715 118 732 121 752 106 800 94V232H0Z"/>
+     <path fill="url(#lake)" d="M0 186L800 184V240H0Z"/>
+     <path opacity=".44" fill="#fffdf2" d="M217 190H599L539 193 342 192ZM505 202L708 200 672 204ZM305 210L462 206 524 209Z"/>
+     <path fill="#1c5284" d="M0 124C33 132 58 143 72 144L97 156 114 155 171 174 197 178 239 192 279 197 296 203 234 204 217 208 162 207 154 215 0 235ZM800 139L759 147 718 160 681 163 655 173 628 179 600 192 536 198 510 205 695 211 800 214Z"/>
+     <path fill="#113b63" d="M0 173L35 177 62 185 85 187 129 206 155 207 165 212 237 223 317 240H0ZM800 172L737 189 717 188 678 200 667 199 606 215 568 218 504 237 457 240H800Z"/>
+    </g>
+ <symbol id="i-island" viewBox="0 0 24 24"><rect x="2.4" y="6.3" width="19.2" height="11.4" rx="5.7"/><circle cx="7.8" cy="12" r="1.35" fill="currentColor" stroke="none"/><path d="M12 12h4"/></symbol>
+ <symbol id="i-layout" viewBox="0 0 24 24"><rect x="3" y="3" width="7.4" height="8.8" rx="1.8"/><rect x="13.6" y="3" width="7.4" height="5" rx="1.8"/><rect x="3" y="15" width="7.4" height="6" rx="1.8"/><rect x="13.6" y="11.2" width="7.4" height="9.8" rx="1.8"/></symbol>
+ <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></symbol>
+ <symbol id="i-back" viewBox="0 0 24 24"><path d="M8 5l-5 5 5 5m-4-5h11a5.5 5.5 0 1 1 0 11h-1"/></symbol>
+ <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+ <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+ <symbol id="i-hover" viewBox="0 0 24 24"><path d="M4.2 3.5l15.6 7.1-6.6 2.5-2.4 6.7zM13.4 13.4l6.9 6.9"/></symbol>
+ <symbol id="i-monitor" viewBox="0 0 24 24"><path d="M2 13h5l3.4-9 4.2 16 2.9-10 1.7 3H22"/></symbol>
+ <symbol id="i-move" viewBox="0 0 24 24"><path d="M2.2 7.8H7m-3 4.3h5M2.2 16H7M14 5.5l6.5 6.5-6.5 6.5M12 9l3 3-3 3"/></symbol>
+ <symbol id="i-brush" viewBox="0 0 24 24"><path d="M13.8 4.8c2-1.7 5.6-3.5 6.7-2.4s-.9 4.7-2.5 6.7l-6.2 6.2-4-4.1zM8 12c-4 0-3.3 5.1-5.6 7.9 3.6.7 9.9.4 9.5-4.6M11.4 7.9l3.8 3.8"/></symbol>
+ <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10m-5-7a9 9 0 1 0 10 0"/></symbol>
+ <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.6 2.2"/></symbol>
+ <symbol id="i-map" viewBox="0 0 24 24"><path d="M19.6 10c0 5.7-7.6 11-7.6 11s-7.6-5.3-7.6-11a7.6 7.6 0 0 1 15.2 0Z"/><circle cx="12" cy="10" r="2.6"/></symbol>
+ <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></symbol>
+ <symbol id="i-scale" viewBox="0 0 24 24"><rect x="3" y="10" width="11" height="11" rx="2"/><path d="M10 3H6a3 3 0 0 0-3 3v.5M21 14v4a3 3 0 0 1-3 3h-.5M15 3h6v6m-8.3 2.3L21 3"/></symbol>
+ <symbol id="i-file" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2.5 3H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+ <symbol id="i-pin" viewBox="0 0 24 24"><path d="M7 3h10M9 3l-1 8-3 4h14l-3-4-1-8M12 15v6"/></symbol>
+</svg>
+<aside>
+ <div class="brand"><svg xmlns="http://www.w3.org/2000/svg" width="39" height="39" aria-hidden="true" viewBox="0 0 256 256">
+
+
+  <defs>
+    <linearGradient id="rear" x1="106" y1="25" x2="220" y2="163" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#D6FFFF" stop-opacity=".96"/>
+      <stop offset=".46" stop-color="#64E9E8" stop-opacity=".91"/>
+      <stop offset="1" stop-color="#179FC8" stop-opacity=".97"/>
+    </linearGradient>
+    <linearGradient id="rearEdge" x1="110" y1="25" x2="210" y2="177" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F3FFFF"/>
+      <stop offset=".5" stop-color="#C4FFFF" stop-opacity=".84"/>
+      <stop offset="1" stop-color="#188ABF" stop-opacity=".6"/>
+    </linearGradient>
+    <linearGradient id="left" x1="43" y1="47" x2="161" y2="193" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#96DEFF" stop-opacity=".97"/>
+      <stop offset=".44" stop-color="#479FE9" stop-opacity=".96"/>
+      <stop offset="1" stop-color="#2A68C9"/>
+    </linearGradient>
+    <linearGradient id="leftEdge" x1="53" y1="49" x2="154" y2="202" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F0FBFF"/>
+      <stop offset=".65" stop-color="#9DCFF4" stop-opacity=".8"/>
+      <stop offset="1" stop-color="#3B70BE"/>
+    </linearGradient>
+    <linearGradient id="front" x1="53" y1="103" x2="188" y2="228" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#D7FFFF" stop-opacity=".96"/>
+      <stop offset=".30" stop-color="#9DF2F6" stop-opacity=".95"/>
+      <stop offset=".64" stop-color="#48CCDF" stop-opacity=".96"/>
+      <stop offset="1" stop-color="#238BC3"/>
+    </linearGradient>
+    <linearGradient id="frontEdge" x1="48" y1="109" x2="204" y2="218" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F6FFFF"/>
+      <stop offset=".56" stop-color="#C0FFFF"/>
+      <stop offset="1" stop-color="#68BBDD"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="68" y1="143" x2="187" y2="187" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F0FFFF" stop-opacity=".98"/>
+      <stop offset=".52" stop-color="#D0FFFF" stop-opacity=".94"/>
+      <stop offset="1" stop-color="#B1F7FF" stop-opacity=".92"/>
+    </linearGradient>
+  </defs>
+  <!-- Discrete translucent contact shadows preserve alpha and avoid an icon tile. -->
+  <g fill="#16486E">
+    <ellipse cx="130" cy="230" rx="76" ry="10" opacity=".035"/>
+    <ellipse cx="130" cy="229" rx="64" ry="6" opacity=".045"/>
+  </g>
+  <g transform="rotate(16 168 104)">
+    <rect x="111" y="33" width="113" height="153" rx="27" fill="#0877A3" opacity=".14"/>
+    <rect x="108" y="27" width="113" height="153" rx="27" fill="url(#rear)" stroke="url(#rearEdge)" stroke-width="2.5"/>
+    <path d="M128 39 C132 36 137 36 145 36 H188" fill="none" stroke="#FFFFFF" stroke-opacity=".7" stroke-width="3" stroke-linecap="round"/>
+    <path d="M211 74 V143" fill="none" stroke="#0D9CBE" stroke-opacity=".18" stroke-width="2" stroke-linecap="round"/>
+  </g>
+  <g transform="rotate(-15 99 126)">
+    <rect x="34" y="54" width="132" height="154" rx="27" fill="#1D427A" opacity=".12"/>
+    <rect x="32" y="49" width="132" height="154" rx="27" fill="url(#left)" stroke="url(#leftEdge)" stroke-width="2.5"/>
+    <path d="M46 86 V79 C46 67 54 62 65 62 H100" fill="none" stroke="#DDF8FF" stroke-opacity=".72" stroke-width="3" stroke-linecap="round"/>
+  </g>
+  <!-- Front card: a broad U-shaped cradle suggests a nest without using folder tabs. -->
+  <rect x="43" y="111" width="169" height="116" rx="29" fill="#0B568C" opacity=".16"/>
+  <rect x="40" y="105" width="169" height="116" rx="29" fill="url(#front)" stroke="url(#frontEdge)" stroke-width="2.8"/>
+  <path d="M56 132 C56 120 63 116 75 116 H138" fill="none" stroke="#FFFFFF" stroke-opacity=".65" stroke-width="3" stroke-linecap="round"/>
+  <path d="M73 143 V162 C73 183 88 196 110 196 H139 C161 196 177 183 177 162 V143" fill="none" stroke="#1488B3" stroke-opacity=".19" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M73 140 V159 C73 180 88 193 110 193 H139 C161 193 177 180 177 159 V140" fill="none" stroke="url(#rim)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M77 143 V158 C77 176 90 188 110 188 H139 C150 188 158 185 164 180" fill="none" stroke="#FFFFFF" stroke-opacity=".32" stroke-width="1.4" stroke-linecap="round"/>
+</svg>
+<span>AeroNest</span></div>
+ <nav aria-label="设置页面">
+  <button type="button" data-nav="island" class="current" aria-current="page"><svg><use href="#i-island"/></svg>灵动岛</button>
+  <button type="button" data-nav="style"><svg><use href="#i-layout"/></svg>卡片外观</button>
+  <button type="button" data-nav="general"><svg><use href="#i-sliders"/></svg>通用设置</button>
+ </nav>
+ <div class="aside-bottom">
+  <button data-op="classic"><svg><use href="#i-back"/></svg>原版设置</button>
+  <span id="version"></span>
+ </div>
+</aside>
+<main tabindex="-1">
+ <div class="canvas">
+ <div role="status" id="notice" hidden></div>
+ <section id="island" aria-label="灵动岛">
+  <header>
+   <div><h1>顶部灵动岛</h1><p>在桌面顶端查看时间、日历和待办。</p></div>
+   <div class="activate"><span id="onLabel"></span><button role="switch" data-pref="island" aria-checked="false" aria-label="显示顶部灵动岛"></button></div>
+  </header>
+  <div class="stage" id="sky">
+   <svg class="vista" preserveAspectRatio="xMidYMid slice" viewBox="0 0 800 240" aria-hidden="true">
+    <use href="#mountains"/>
+   </svg>
+   <button id="mini" class="mini" aria-label="切换灵动岛预览">
+    <span class="compact"><i></i><b class="time">09:41</b><span>3 项待办</span><svg><use href="#i-down"/></svg></span>
+    <span class="open" aria-hidden="true">
+     <span class="dial"><span id="demoDate"></span><b class="time">09:41</b><small>今天的进度</small><i id="dayline"></i></span>
+     <span class="month"><b id="monthTitle"></b><span id="dates"></span></span>
+     <span class="tasks"><b>待办 <em>3</em></b><span>整理实验记录 <time>14:30</time></span><span>准备小组汇报 <time>17:00</time></span><span>取快递</span></span>
+     <span class="gauges"><span><b>16%</b>CPU</span><span><b>42%</b>内存</span></span>
+    </span>
+   </button>
+   <div class="demoActions"><button id="demoToggle" aria-pressed="false">展开预览</button></div>
+  </div>
+  <div class="group">
+   <div class="row">
+    <svg><use href="#i-hover"/></svg><div><h2>悬停展开</h2><p>鼠标停留片刻后展开，移开后收起。始终支持单击切换。</p></div>
+    <button role="switch" data-pref="hover" aria-checked="false" aria-label="悬停展开"></button>
+   </div>
+   <div class="row">
+    <svg><use href="#i-monitor"/></svg><div><h2>系统仪表</h2><p>展开时显示 CPU 和内存占用。</p></div>
+    <button role="switch" data-pref="meters" aria-checked="false" aria-label="系统仪表"></button>
+   </div>
+   <div class="row">
+    <svg><use href="#i-move"/></svg><div><h2>轻动效</h2><p>灵动岛平滑开合，卡片里的图标随鼠标轻微缩放。</p></div>
+    <button role="switch" data-pref="motion" aria-checked="false" aria-label="轻动效"></button>
+   </div>
+  </div>
+ </section>
+ <section id="style" aria-label="卡片外观" hidden>
+  <header><div><h1>卡片外观</h1><p>更换材质，保留每张卡片的配色和布局。</p></div></header>
+  <div class="stage look">
+   <svg class="vista" viewBox="0 0 800 240" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><use href="#mountains"/></svg>
+   <div class="sample" aria-hidden="true">
+    <div class="samhead"><svg><use href="#i-layout"/></svg>常用应用<span>3 项</span><svg><use href="#i-pin"/></svg></div>
+    <div class="icons">
+     <div><i><svg viewBox="0 0 34 34"><rect width="34" height="34" rx="9" fill="#1679e4"/><path d="M27 7 6 15l8 4 4 8z" fill="#fff"/><path d="m14 19 13-12-9 20z" fill="#bedfff"/></svg></i>邮件</div>
+     <div><i><svg viewBox="0 0 34 34"><rect width="34" height="34" rx="9" fill="#09a485"/><rect x="8" y="7" width="18" height="21" rx="3" fill="#fff"/><path d="M12 14h10m-10 4h10m-10 4h6" fill="none" stroke="#09a485" stroke-width="2" stroke-linecap="round"/></svg></i>笔记</div>
+     <div><i><svg viewBox="0 0 34 34"><rect width="34" height="34" rx="9" fill="#ee5774"/><path d="M15 22V10l10-2v12" fill="none" stroke="white" stroke-linecap="round" stroke-width="2.3"/><circle cx="12" cy="23" r="4" fill="#fff"/><circle cx="22" cy="21" r="4" fill="#fff"/></svg></i>音乐</div>
+    </div>
+   </div>
+   <span class="example">材质预览</span>
+  </div>
+  <div class="group">
+   <div class="row"><svg><use href="#i-brush"/></svg><div><h2>玻璃材质</h2><p>用于网格、文件卡片与周历。</p></div>
+    <div role="group" aria-label="玻璃材质" class="segment" data-key="material"><button data-value="classic">经典</button><button data-value="mist">柔雾</button><button data-value="crystal">水晶</button></div>
+   </div>
+   <div class="row"><svg><use href="#i-scale"/></svg><div><h2>快捷方式图标</h2><p>仅调整卡片网格中的图标。</p></div>
+    <div role="group" aria-label="图标大小" class="segment" data-key="iconScale"><button data-value="85">小</button><button data-value="100">标准</button><button data-value="115">大</button></div>
+   </div>
+   <div class="row cardSelect"><svg><use href="#i-file"/></svg><div><h2>单张卡片</h2><p>颜色、透明度与字号。</p></div>
+    <div class="picker"><select aria-label="选择卡片" id="card"></select><svg><use href="#i-down"/></svg></div><button class="primary" data-op="appearance">编辑外观</button>
+   </div>
+  </div>
+ </section>
+ <section id="general" aria-label="通用设置" hidden>
+  <header><div><h1>通用设置</h1><p>管理登录启动和桌面组件。</p></div></header>
+  <div class="group">
+   <div class="row">
+    <svg><use href="#i-power"/></svg><div><h2>登录时启动 AeroNest</h2><p id="bootHelp">使用当前程序和布局启动。</p></div>
+    <button role="switch" data-pref="startup" aria-checked="false" aria-label="登录时启动 AeroNest"></button>
+   </div>
+   <div class="row">
+    <svg><use href="#i-search"/></svg><div><h2>搜索卡片项目</h2><p>按名称查找应用或文件，打开或定位到卡片。</p></div>
+    <button class="action" data-op="search">打开搜索<svg><use href="#i-chevron"/></svg></button>
+   </div>
+  </div>
+  <h3>桌面组件</h3>
+  <div class="group">
+   <div class="row">
+    <svg><use href="#i-clock"/></svg><div><h2>时钟与周历</h2><p>在桌面单独显示，不随灵动岛一起折叠。</p></div>
+    <button role="switch" data-pref="week" aria-checked="false" aria-label="显示时钟与周历"></button>
+   </div>
+   <div class="row">
+    <svg><use href="#i-map"/></svg><div><h2>天气城市</h2><p id="cityHelp"></p></div>
+    <button class="action" data-op="city"><span id="cityName"></span><svg><use href="#i-chevron"/></svg></button>
+   </div>
+  </div>
+ </section>
+ </div>
+</main>
+<div id="toast" role="status" hidden></div>
+<dialog id="confirm">
+ <form method="dialog"><h2 id="ask"></h2><p>只更改当前 Windows 账户的 AeroNest 登录启动项。</p>
+  <div><button type="button" id="cancel">取消</button><button id="apply" type="button" class="primary">确认</button></div>
+ </form>
+</dialog>
+<script>/*@js*/</script>
+</body>
+</html>

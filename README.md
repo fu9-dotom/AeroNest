@@ -1,70 +1,79 @@
 <p align="center">
-  <img src="resources/AeroNest.svg" width="84" alt="AeroNest 图标">
+  <img src="resources/AeroNest.svg" width="76" alt="AeroNest">
 </p>
+
 <h1 align="center">AeroNest</h1>
-<p align="center">在 Windows 11 原生桌面上，用卡片整理应用、文件和待办。</p>
+
+<p align="center">Windows 11 桌面整理工具。把图标拖进卡片，文件留在原处。</p>
+
 <p align="center">
-  <strong><a href="https://github.com/fu9-dotom/AeroNest/releases/download/v0.8.9/AeroNest-0.8.9-Win11-x64.exe">下载 v0.8.9 · Windows 11 x64</a></strong>
-  &nbsp;·&nbsp; <a href="docs/USAGE.md">使用指南</a>
-  &nbsp;·&nbsp; <a href="CHANGELOG.md">更新记录</a>
-  &nbsp;·&nbsp; <a href="docs/BUILD.md">从源码构建</a>
+  <strong><a href="https://github.com/fu9-dotom/AeroNest/releases/download/v1.0.0/AeroNest-1.0.0-Win11-x64.exe">下载 1.0.0 · Windows 11 x64</a></strong>
+  &nbsp; · &nbsp; <a href="docs/USAGE.md">使用指南</a>
+  &nbsp; · &nbsp; <a href="CHANGELOG.md">更新记录</a>
+  &nbsp; · &nbsp; <a href="docs/BUILD.md">从源码构建</a>
 </p>
 
-![AeroNest 桌面预览：左侧是常用应用与项目文件，右侧是时钟、周历和备忘录](docs/images/desktop.png)
+<p align="center">
+  <img src="docs/images/desktop.png" width="780" alt="桌面布局示例：左侧放常用应用和项目资料，右侧放周历和备忘录">
+</p>
 
-**整理图标，不搬动文件。** 把桌面项目拖入卡片，原生桌面上的对应图标会暂时隐藏。拖回桌面、删除卡片或正常退出时，图标重新出现，文件路径不变。上图使用示例数据，首次启动不会自动收纳你的文件。
+## 开始使用
 
-## 快速开始
+1. 在 [Releases](https://github.com/fu9-dotom/AeroNest/releases/tag/v1.0.0) 下载 `.exe` 自解压包。双击运行，选好位置，点「开始解压」。
+2. 点「启动 AeroNest」。以后直接打开解压目录里的 `AeroNest.exe`。
+3. 从桌面拖一个快捷方式到右侧栏，双击就能打开。想用网格，右键选「切换为快捷方式网格」。
 
-适用于 **Windows 11 x64** 和系统自带的 Explorer 桌面。便携版已包含 Qt 和运行库，使用普通用户账户即可。
+首次启动时卡片是空的。拖进卡片的图标会在桌面上暂时隐藏，拖出来或正常退出后就会重新显示。原文件的路径不变。
 
-1. 在 [Releases](https://github.com/fu9-dotom/AeroNest/releases/latest) 的 **Assets** 中下载 `AeroNest-0.8.9-Win11-x64.exe`。`Source code` 是源码，不是运行包。
-2. 双击自解压包，选择可写位置，点击「开始解压」。保留生成的 `AeroNest-0.8.9` 文件夹内的全部文件。
-3. 打开文件夹，运行 `AeroNest.exe`。先试着把一个快捷方式拖进右侧栏，再双击打开。想改成网格，右键选择「切换为快捷方式网格」。
+**从旧版升级**：先从托盘退出旧版，备份旧目录下的 `data/`。将新版解压到新目录，首次启动前把 `data/` 复制到新版 `AeroNest.exe` 旁。如果用了桌面快捷方式或开机启动，记得把入口也换成新版。
 
-> **从旧版升级**：从托盘正常退出旧版，备份程序旁的 `data/` 文件夹。将新版解压到新目录，在首次启动前复制旧版 `data/` 到新版 `AeroNest.exe` 旁。若已设置桌面快捷方式或开机启动，请一并更新入口。不要混用两版的 EXE 和 DLL。
+## 桌面卡片
 
-## 桌面布局
+下图左边是常用应用，右边是项目文件。每组只展开一页，收起后也能看见标签名。
 
-### 用标签页切换工作区
+![应用的标签靠左，文件的标签靠右。下方是两组卡片收起后的样子](docs/images/tabs.png)
 
-右键卡片选择「合并为标签页」，再选择另一张卡片。文件和快捷方式可以混合分组，备忘录和时钟独立显示。下图上排是左右两组竖向标签，下排是它们收起后的状态。
+右键卡片，选「标签页 → 合并为标签页」，再选另一张卡片。文件和快捷方式可以放在同一组。
 
-![两组卡片的展开与收起状态：应用标签靠左，文件标签靠右，收起后保留标签名称](docs/images/tabs.png)
+| 操作 | 方法 |
+| --- | --- |
+| 批量整理 | 在空白处拖框，或按住 `Ctrl` 逐个选中，再一起拖入或拖出 |
+| 固定卡片 | 点标题栏的图钉，锁住位置和大小 |
+| 切换标签 | 在标题栏滚动滚轮，或按 `Ctrl + Tab` |
+| 找文件 | 右键选「搜索」，输入文件名，点「定位」 |
 
-| 想做什么 | 操作 |
-| :--- | :--- |
-| 左边放应用，右边放文件 | 把两组卡片拖到屏幕两侧，在「标签位置」中分别选择左侧、右侧 |
-| 腾出桌面空间 | 把独立的文件卡或快捷方式卡切换为侧边栏，拖动顶部手柄贴靠屏幕边缘 |
-| 固定布局 | 拖动边缘调整大小，再点图钉锁定位置与尺寸；卡片内容仍可操作 |
-| 快速找到项目 | 右键「搜索」，输入名称，选择「定位」跳到所在卡片和标签页 |
+在备忘录左下角点「写一条」，可以加备注、设截止时间和提醒。收起后也能看到最近的截止时间或逾期数。定时提醒需要 AeroNest 保持运行。
 
-### 待办、提醒与外观
+## 灵动岛
 
-在备忘录左下角点「写一条」，添加任务、备注、截止时间和提醒。收起后仍能看到最近的截止时间或逾期数。**定时提醒需要 AeroNest 保持运行。**
+右键卡片，在「设置中心 → 灵动岛」打开开关。鼠标移到屏幕顶部的胶囊上，工作台就会展开，移开后自动收起。点左下角的锁可保持展开。要让灵动岛始终显示在其他窗口上方，右键勾选「始终置顶」。
 
-![备忘录外观设置和示例：调节透明度、任务字号，预览冰蓝与深色纸张](docs/images/appearance.png)
+![展开的灵动岛：AI 编队、Git、会话、端口、系统、翻译和专注计时](docs/images/island.png)
 
-右键卡片打开「外观」，可以单独调整颜色和透明度。文件列表与备忘录可以分别设置字号。时钟显示本地时间和本周日期；天气默认关闭，不自动定位。
+点右下角的「＋」选择组件、拖动排序。鼠标放在灵动岛上，按住 `Ctrl` 滚动滚轮即可[调整大小](docs/images/island-scale.png)（75%～150%）。
 
-## 常用操作
+### 会话与用量
 
-| 操作 | 鼠标或键盘 |
-| :--- | :--- |
-| 选择多项 | 在卡片空白处拖框，或按住 `Ctrl` 点选、`Shift` 连选 |
-| 全选 / 取消选择 | `Ctrl+A` / `Esc` |
-| 批量移入或拖回桌面 | 从选中的任意一项开始拖动。卡片内重排和跨卡片移动按单项操作 |
-| 切换标签页 | 在标题栏滚动滚轮，或聚焦卡片后按 `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+在「设置中心 → Agent 接入」按需开启 Codex、Claude Code、Antigravity、Hermes 或 DeepSeek Harness。点「AI 编队」底部的图标切换来源。在「会话」里，可以按项目查找近 30 天的本机记录。
 
-## 数据与排查
+| 会话记录 | 配额与费用 |
+| --- | --- |
+| ![按标题、项目或 Agent 查找会话](docs/images/history.png) | ![按模型和项目查看用量，订阅配额单独显示](docs/images/costs.png) |
 
-- **本地数据**：布局、外观、备忘录和城市设置默认保存在程序旁的 `data/`。更换电脑时，原来的文件路径和快捷方式目标也需要在新电脑上可用。
-- **环境检查**：运行 `Check-AeroNest.cmd` 检查运行库和桌面环境。预检不会整理桌面。详细步骤见[使用指南](docs/USAGE.md)。
-- **合盖唤醒**：v0.8.9 会复核桌面状态，自动收回身份确认无误的重复图标。若显示「桌面同步已暂停」，请从托盘正常退出后重新打开，无需重新拖入。
-- **可选天气**：主动搜索和选择城市后，天气服务会使用城市名和城市中心坐标。详见[第三方声明](THIRD-PARTY-NOTICES.md)。
+图中使用示例数据。上下文占用不代表任务进度，按 API 单价估算的费用也不是实际账单。[数据来源与统计方式](docs/CODEX.md)
 
-## 开发与许可
+### 翻译
 
-AeroNest 使用 C++17、Qt 6.10.3 和 MSVC 2022。构建要求、PowerShell 命令和源码结构见[构建指南](docs/BUILD.md)。
+点「翻译」右上角的箭头打开双栏窗口，按 `Enter` 翻译，`Shift + Enter` 换行。中间的箭头用来交换语言。
 
-AeroNest 目前未指定项目许可证。第三方组件按各自的许可条款使用，见[第三方许可](LICENSES/)和 [ElaWidgetTools 来源与修改](https://github.com/fu9-dotom/AeroNest/blob/main/third_party/ElaWidgetTools/UPSTREAM.md)。
+<p align="center">
+  <img src="docs/images/tools.png" width="740" alt="翻译窗口：左侧输入英文，右侧显示中文译文">
+</p>
+
+默认使用 Google 翻译，也能接入本机的 Ollama 或 LM Studio。划词、截图和「粘贴并翻译」会把文字提交给所选服务。[配置与快捷键](docs/TRANSLATION.md)
+
+## 参考与致谢
+
+灵动岛的悬停展开、组件布局和 Agent 状态展示参考了 [Toprail](https://github.com/CuO-kokomi/toprail)。感谢作者分享设计与源码。
+
+AeroNest 使用 C++17 和 Qt 6 开发。第三方组件及许可见[第三方声明](THIRD-PARTY-NOTICES.md)。

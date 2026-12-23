@@ -31,7 +31,8 @@
     for(const auto& id:memo::orderedTasks(memo_->state(),c.id,completed))
      if(const auto* t=memoTask(id))rows.push_back(memo::presentTask(*t,now));
    w.setRows(std::move(rows));
-  }if(settings_&&settings_->isVisible())settings_->setCards(settingsChoices());telemetry();
+  }if(settings_&&settings_->isVisible())settings_->setCards(settingsChoices());
+  refreshStudio();telemetry();
  }
  QVector<productivity::CardChoice> settingsChoices()const{auto out=model_?choices():QVector<productivity::CardChoice>{};if(memo_)for(const auto&c:memo_->state().cards)out.push_back({c.id,QStringLiteral("%1 · 备忘录 #%2").arg(c.name.isEmpty()?QStringLiteral("未命名"):c.name).arg(out.size()+1),QStringLiteral("memo")});
   if(weekPanel_&&weekPanel_->isVisible())out.push_back({QStringLiteral("widget-week"),QStringLiteral("时钟与周历"),QStringLiteral("week")});

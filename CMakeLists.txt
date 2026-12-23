@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(AeroNest VERSION 0.8.9 LANGUAGES CXX RC)
+project(AeroNest VERSION 1.0.0 LANGUAGES CXX RC)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "AeroNest requires MSVC and a Windows x64 toolchain.")
 endif()
@@ -34,6 +34,8 @@ target_include_directories(AeroNest PRIVATE src/ui src/ui/memo src/core src/brid
 target_compile_options(AeroNest PRIVATE /utf-8 /EHsc /W4)
 target_link_libraries(AeroNest PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Shell32 Ole32 OleAut32 Uuid User32 Advapi32 Comctl32 Gdi32 Dwmapi Uxtheme Bcrypt Uiautomationcore Shlwapi)
 target_link_libraries(AeroNest PRIVATE Ela::WidgetTools)
+include(src/ui/studio/Studio.cmake)
+aeronest_studio(AeroNest)
 add_custom_command(TARGET AeroNest POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "$<TARGET_FILE:ElaWidgetTools>" "$<TARGET_FILE_DIR:AeroNest>"
@@ -45,5 +47,10 @@ add_executable(NativeLayoutUtility src/tools/LayoutUtility.cpp)
 target_include_directories(NativeLayoutUtility PRIVATE src/core src/ui src/ui/memo src/bridge)
 target_compile_options(NativeLayoutUtility PRIVATE /utf-8 /EHsc /W4)
 target_link_libraries(NativeLayoutUtility PRIVATE Qt6::Core Qt6::Gui Shell32 Ole32 OleAut32 Uuid User32 Advapi32 Comctl32 Gdi32)
+# Opt-in local MCP stdio projector. The desktop app never starts this process.
+add_executable(AeroNestStatus src/tools/StatusRelay.cpp src/ui/studio/rail/Event.cpp)
+target_include_directories(AeroNestStatus PRIVATE src/ui/studio)
+target_compile_options(AeroNestStatus PRIVATE /utf-8 /EHsc /W4)
+target_link_libraries(AeroNestStatus PRIVATE Qt6::Core Qt6::Network)
 # Production targets only. Regression tools and local diagnostics are not part
 # of this repository or its default build.

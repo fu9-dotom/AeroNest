@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <QFont>
 #include <QFontMetricsF>
@@ -18,6 +18,11 @@
 
 // Paint-only helpers. Every effect is clipped to the supplied native target.
 namespace card_visual {
+// Per-GUI-thread paint policy: the Windows desktop icon metrics, card
+// ownership, stored colour, hit boxes and scroll geometry remain untouched.
+enum class Surface { Classic, Mist, Crystal };
+struct Finish {Surface surface=Surface::Classic;qreal scale=1.;bool lift=false;};
+inline thread_local Finish finish;
 inline constexpr const char* kMaterialStyle="AERONEST_ICE_V4";
 // Only the material is configurable: the layered window stays at alpha 255,
 // and glyphs, labels, borders and input geometry are never faded with it.
@@ -209,7 +214,14 @@ inline QPainterPath pane(QPainter& p,const QRectF& bounds,qreal corner,qreal pha
     QPainterPath shape;shape.addRoundedRect(skin,corner,corner);
     const bool light=foreground(settings).lightness()<128;
     QLinearGradient fill(skin.topLeft(),skin.bottomRight());
-    const auto tint=[&](int r,int g,int b,int a){return materialColor(QColor(r,g,b,a),100,settings);};
+    const auto tint=[&](int r,int g,int b,int a){
+        auto color=materialColor(QColor(r,g,b,a),100,settings);
+        if(finish.surface==Surface::Crystal&&settings.transparency>0){
+            const qreal shift=1.-.28*qMin(1.,settings.transparency/40.);
+            color.setAlpha(qMax(1,qRound(color.alpha()*shift)));
+        }
+        return color;
+    };
     fill.setColorAt(0,light?tint(255,255,255,138):tint(85,100,124,129));
     fill.setColorAt(.28,light?tint(240,251,255,108):tint(33,52,78,108));
     fill.setColorAt(.54,light?tint(209,236,255,100):tint(15,34,62,100));
@@ -217,7 +229,25 @@ inline QPainterPath pane(QPainter& p,const QRectF& bounds,qreal corner,qreal pha
     p.save();
     // A hairline underside, not a second opaque fill under the user's tint.
     p.strokePath(shape.translated(0,.48),QPen(QColor(4,20,48,26),.82));
-    p.fillPath(shape,fill);frostFinish(p,shape);
+    p.fillPath(shape,fill);
+    if(finish.surface==Surface::Mist){
+        // More visual separation from the wallpaper; use the user's tint,
+        // never a sampled copy of the desktop.
+        auto mist=settings.color;mist.setAlpha(80);p.fillPath(shape,mist);
+        QLinearGradient veil(skin.topLeft(),skin.bottomLeft());
+        veil.setColorAt(0,light?QColor(248,252,255,68):QColor(19,32,53,82));
+        veil.setColorAt(1,light?QColor(224,237,251,30):QColor(22,36,60,30));
+        p.fillPath(shape,veil);
+    }
+    if(finish.surface==Surface::Crystal){
+        QLinearGradient gloss(skin.topLeft(),skin.bottomRight());
+        gloss.setColorAt(0,QColor(252,255,255,65));
+        gloss.setColorAt(.25,QColor(237,251,255,9));
+        gloss.setColorAt(.65,QColor(236,248,255,0));
+        gloss.setColorAt(1,QColor(129,212,255,37));
+        p.fillPath(shape,gloss);
+        p.strokePath(shape,QPen(QColor(235,253,255,100),1.6));
+    }else frostFinish(p,shape);
     QLinearGradient edge(skin.topLeft(),skin.bottomRight());
     edge.setColorAt(0,QColor(251,255,255,light?168:137));
     edge.setColorAt(.40,QColor(232,249,255,68));

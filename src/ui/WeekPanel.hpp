@@ -17,7 +17,7 @@ public:
     struct Hooks {
         std::function<bool(HWND)> place;
         std::function<bool(const Week&)> commit;
-        std::function<void()> appearance,chooseCity,settings,quit;
+        std::function<void()> appearance,chooseCity,settings,quit,weatherChanged;
     };
     WeekPanel(Week initial,Hooks actions)
       :QWidget(nullptr,Qt::Tool|Qt::FramelessWindowHint|Qt::NoDropShadowWindowHint),
@@ -27,7 +27,7 @@ public:
         setAttribute(Qt::WA_QuitOnClose,false);setMouseTracking(true);setFocusPolicy(Qt::StrongFocus);
         minute_.setSingleShot(true);minute_.setTimerType(Qt::PreciseTimer);
         connect(&minute_,&QTimer::timeout,this,[this]{tick();});
-        weather_.onUpdate([this]{update();});
+        weather_.onUpdate([this]{update();if(hooks_.weatherChanged)hooks_.weatherChanged();});
         auto track=[this](QScreen* screen){
             connect(screen,&QScreen::availableGeometryChanged,this,[this]{reflow();});
             connect(screen,&QScreen::geometryChanged,this,[this]{reflow();});
@@ -53,6 +53,7 @@ public:
         if(!hooks_.place(h)){hide();return false;}
         startUpdates();return true;
     }
+    std::optional<Conditions> conditions()const{return weather_.conditions();}
     const Week& state()const{return state_;}
     bool setCollapsed(bool collapsed){
         if(pressed_)return false;

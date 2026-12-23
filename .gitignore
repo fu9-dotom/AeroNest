@@ -80,3 +80,8 @@ Desktop.ini
 /screenshots/
 *.pyc
 ModuleAnalysisCache*
+
+# Local settings, embedded webview cache and optional build-time SDK
+*.studio-v*.json
+.aeronest-web/
+*.nupkg

@@ -33,9 +33,8 @@ inline QColor alert(const QColor& text) {
 inline QColor faint(QColor c,int alpha) { c.setAlpha(alpha);return c; }
 
 inline QFont ui(int px,QFont::Weight weight=QFont::Normal) {
-    QFont f;
-    f.setFamilies({QStringLiteral("Segoe UI Variable Text"),QStringLiteral("Segoe UI"),
-                   QStringLiteral("Microsoft YaHei UI")});
+    // Mixed Chinese / Latin badges should not enumerate fallback fonts on the first frame.
+    QFont f(QStringLiteral("Microsoft YaHei UI"));
     f.setPixelSize(px);f.setWeight(weight);
     return f;
 }
@@ -49,7 +48,7 @@ inline QFont writing(int px,bool bold=false) {
         }
         return QStringLiteral("Microsoft YaHei UI");
     }();
-    QFont f;f.setFamilies({family,QStringLiteral("Microsoft YaHei UI"),QStringLiteral("Segoe UI")});
+    QFont f(family);
     f.setPixelSize(px);f.setWeight(bold?QFont::Bold:QFont::Normal);
     f.setHintingPreference(QFont::PreferNoHinting);
     return f;

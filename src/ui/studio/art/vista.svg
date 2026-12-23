@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 240" width="800" height="240">
+  <defs>
+     <linearGradient id="skyBlue" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#94cdf7"/><stop offset=".48" stop-color="#cee5f5"/><stop offset=".76" stop-color="#feedd6"/><stop offset="1" stop-color="#aec9ee"/></linearGradient>
+     <linearGradient id="far" x2=".04" y2="1"><stop stop-color="#8cafd4"/><stop offset=".95" stop-color="#dee7f1"/></linearGradient>
+     <linearGradient id="closer" x2=".12" y2="1"><stop stop-color="#6393be"/><stop offset="1" stop-color="#acd2e4"/></linearGradient>
+     <linearGradient id="blue" x2=".06" y2="1"><stop stop-color="#276498"/><stop offset="1" stop-color="#80acca"/></linearGradient>
+     <linearGradient id="lake" x2="0" y2="1"><stop stop-color="#d7e9ed"/><stop offset="1" stop-color="#70a4c7"/></linearGradient>
+     <radialGradient id="light"><stop stop-color="#fff6cd"/><stop offset="1" stop-color="#ffe8c3" stop-opacity="0"/></radialGradient>
+    </defs>
+    <g id="mountains" visibility="visible">
+     <rect width="800" height="240" fill="url(#skyBlue)"/>
+     <ellipse cx="590" cy="130" rx="154" ry="137" fill="url(#light)"/>
+     <circle cx="600" cy="104" r="20" fill="#fffae5"/>
+     <path fill="#fff" opacity=".33" d="M0 85Q31 71 78 78Q87 67 130 76L234 91H0M660 71Q716 56 755 58L800 52V72Z"/>
+     <path fill="url(#far)" d="M0 103L91 117 143 97 166 101 188 96 224 117 239 113 257 122 291 118 369 144 418 112 427 119 467 98 484 115 498 112 543 146 580 143 597 126 611 136 662 96 683 98 712 79 735 85 770 71 800 85V230H0Z"/>
+     <path fill="#f6f7fa" opacity=".66" d="M383 135L418 112 425 119 466 98 480 111 469 106 459 110 451 109 436 120 428 124 418 119ZM145 97L165 101 188 96 209 109 187 102 171 108Z"/>
+     <path fill="url(#closer)" d="M0 85L24 77 50 86 78 72 86 70 99 60 107 62 126 77 139 79 166 103 182 104 235 135 257 136 272 144 305 143 344 149 373 161 446 166 494 151 531 154 558 144 587 144 643 126 683 103 713 109 750 86 774 93 800 76V218H0Z"/>
+     <path fill="#d7edf7" d="M46 91L78 72 86 70 99 60 107 62 126 77 139 79 164 102 139 88 130 89 117 79 106 77 97 67 88 78 85 77 80 82 74 80Z"/>
+     <path fill="url(#blue)" d="M0 107L43 96 69 101 88 107 105 118 124 118 202 149 221 147 289 169 357 181 384 192 521 188 577 164 636 157 668 139 698 128 715 118 732 121 752 106 800 94V232H0Z"/>
+     <path fill="url(#lake)" d="M0 186L800 184V240H0Z"/>
+     <path opacity=".44" fill="#fffdf2" d="M217 190H599L539 193 342 192ZM505 202L708 200 672 204ZM305 210L462 206 524 209Z"/>
+     <path fill="#1c5284" d="M0 124C33 132 58 143 72 144L97 156 114 155 171 174 197 178 239 192 279 197 296 203 234 204 217 208 162 207 154 215 0 235ZM800 139L759 147 718 160 681 163 655 173 628 179 600 192 536 198 510 205 695 211 800 214Z"/>
+     <path fill="#113b63" d="M0 173L35 177 62 185 85 187 129 206 155 207 165 212 237 223 317 240H0ZM800 172L737 189 717 188 678 200 667 199 606 215 568 218 504 237 457 240H800Z"/>
+    </g>
+</svg>

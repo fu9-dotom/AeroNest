@@ -492,6 +492,20 @@ class Engine {
  }
  LONG offOwnerCallbacks()const{return filter_?filter_->offOwnerCallbacks():0;}
  HRESULT callback(UINT msg,WPARAM w,LPARAM l){if(msg==14&&!busy_&&hasManaged()&&scheduleNotification_)try{if(!notificationPending_){notificationBefore=capture();setRedraw(false);notificationPending_=true;++notifications;}scheduleNotification_();}catch(...){}return filter_->previous?filter_->previous->MessageSFVCB(msg,w,l):E_NOTIMPL;}
+ // Last resort only after timed recovery failed. Do not move icons back to
+ // a stale snapshot. Leave native enumeration in charge, even if the view
+ // refuses to detach an old callback. This is NOT a verified restoration.
+ void retireUnverified() noexcept {
+  busy_=true;
+  active_=false;
+  notificationPending_=false;
+  if(filter_)filter_->disarm();
+  if(!owner())return;
+  const bool refill=hasManaged()||attached_;
+  try{detach();}catch(...){}
+  if(!redraw_)try{setRedraw(true);}catch(...){}
+  if(refill)try{refreshModel();}catch(...){}
+ }
  void emergencyRestore(){if(!stopped)invoke(Command::Stop);}
 };
 inline HRESULT Filter::MessageSFVCB(UINT m,WPARAM w,LPARAM l){if(!ownerCallback())return E_NOTIMPL;return engine_?engine_->callback(m,w,l):(previous?previous->MessageSFVCB(m,w,l):E_NOTIMPL);}
