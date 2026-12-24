@@ -28,6 +28,8 @@
  void initStudio(){
   studioPrefs_=studioFile_.load(args_.config);
   railOptions_=railFile_.load(args_.config);
+  // Show the island on a clean profile. This is not consent to read activity.
+  if(firstLayout_&&studioFile_.writable())studioPrefs_.island=true;
   styleCards(false);
  }
  void ensureIsland(){

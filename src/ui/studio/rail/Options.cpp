@@ -124,7 +124,7 @@ bool OptionsFile::read(QByteArray& data,bool& exists) const{
 }
 Options OptionsFile::load(const QString& layout){
     valid_=false;
-    path_=layout+QStringLiteral(".rail-v1.json");
+    path_=pathFor(layout);
     if(layout.isEmpty()||!read(original_,present_))return {};
     if(!present_){valid_=true;return {};}
     // This schema is deliberately flat; ordered IDs cannot contain a colon: reject duplicate keys.

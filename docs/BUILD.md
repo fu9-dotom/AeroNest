@@ -33,11 +33,11 @@ Qt 版本需要与工程配置完全一致。将 `QT_ROOT` 设为 Qt SDK 中的 
 在 PowerShell 中运行。按实际安装位置修改 `$env:QT_ROOT`。打包脚本仅接受**尚不存在**的目标目录。
 
 ```powershell
-# 在含 CMakeLists.txt 的 1.0.0 源码目录下运行
+# 在含 CMakeLists.txt 的 1.0.1 源码目录下运行
 
 $env:QT_ROOT = 'D:\Qt\6.10.3\msvc2022_64'
 $build = Join-Path $PWD 'build'
-$out = Join-Path $PWD 'dist\AeroNest-1.0.0-win11-x64'
+$out = Join-Path $PWD 'dist\AeroNest-1.0.1-win11-x64'
 
 powershell -NoProfile -File .\scripts\Build.ps1 -QtRoot "$env:QT_ROOT" -BuildDirectory "$build"
 if ($LASTEXITCODE) { throw "Build failed" }

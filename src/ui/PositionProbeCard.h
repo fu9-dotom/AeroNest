@@ -672,6 +672,13 @@ private:
         painter.restore();
     }
     void clearSelection(){selectedKeys_.clear();selectionAnchor_.clear();}
+    void selectAllRows(){
+        if(pressed_||inMenu_||inQuit_||tabHidden_||!pendingRemoval_.isEmpty()||
+           !isExpanded()||rows_.isEmpty())return;
+        selectedKeys_=QSet<QString>(rows_.cbegin(),rows_.cend());
+        if(selectionAnchor_.isEmpty())selectionAnchor_=rows_.front();
+        queueHoverPaint();
+    }
     QSet<QString> selectionFor(const QString& path,bool drag)const{
         if(drag&&selectedKeys_.contains(path))return selectedKeys_;
         const bool ctrl=(selectionModifiers_&MK_CONTROL)!=0;
@@ -874,6 +881,10 @@ private:
         case WM_LBUTTONDBLCLK: {
             if(wp&(MK_CONTROL|MK_SHIFT))return handle(w,WM_LBUTTONDOWN,wp,lp);
             const int at=atPosition(QPointF(GET_X_LPARAM(lp)/ratio_,GET_Y_LPARAM(lp)/ratio_));
+            // A fast re-press on the last Ctrl-clicked member starts a group
+            // drag, not a double-click launch of one program.
+            if(at>=0&&selectedKeys_.size()>1&&selectedKeys_.contains(rows_.at(at)))
+                return handle(w,WM_LBUTTONDOWN,wp,lp);
             if(at>=0)openItem(rows_.at(at));
             else if(isExpanded())return handle(w,WM_LBUTTONDOWN,wp,lp);
             return 0;
@@ -910,11 +921,8 @@ private:
                 scrollToOffset(wp==VK_HOME?0:wp==VK_END?maxOffset():nextPage(wp==VK_NEXT?1:-1));
                 return 0;
             }
-            if(wp=='A'&&(GetKeyState(VK_CONTROL)&0x8000)&&!pressed_&&!inMenu_&&!inQuit_&&
-               pendingRemoval_.isEmpty()&&isExpanded()&&!rows_.isEmpty()){
-                selectedKeys_=QSet<QString>(rows_.cbegin(),rows_.cend());
-                if(selectionAnchor_.isEmpty())selectionAnchor_=rows_.front();
-                queueHoverPaint();return 0;
+            if(wp=='A'&&(GetKeyState(VK_CONTROL)&0x8000)&&!(GetKeyState(VK_MENU)&0x8000)){
+                selectAllRows();return 0;
             }
             return DefWindowProcW(w,msg,wp,lp);
         case WM_MOUSEWHEEL: {
@@ -952,6 +960,7 @@ private:
                 AppendMenuW(menu,MF_STRING,2,L"移出卡片");
                 AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
             }
+            if(isExpanded()&&!rows_.isEmpty())AppendMenuW(menu,MF_STRING,SelectAllId,L"全选\tCtrl+A");
             AppendMenuW(menu,MF_STRING,3,targetPhase_>.5?L"收起":L"展开");
             if(pinRequest_)AppendMenuW(menu,MF_STRING|(pinned_?MF_CHECKED:0)|(pinPending_?MF_GRAYED:0),13,pinned_?L"取消固定":L"固定位置和大小");
             appendDockMenu(menu);
@@ -997,7 +1006,8 @@ private:
             lastMenuSelection_=selected;
             inMenu_=false;
             DestroyMenu(menu);
-            if(selected==1)openItem(path);
+            if(selected==SelectAllId){SetFocus(w);selectAllRows();}
+            else if(selected==1)openItem(path);
             else if(selected==2&&!path.isEmpty())queueRowDrop(path,false,{});
             else if(selected==3)toggleCollapsed();
             else if(selected==4)closeFromMessage();
@@ -1038,7 +1048,7 @@ private:
         }
     }
 
-    static constexpr UINT JoinStart=100,PageStart=200;
+    static constexpr UINT SelectAllId=23,JoinStart=100,PageStart=200;
     enum : UINT { TabsTopId=18, TabsLeftId, TabsRightId };
     enum : UINT { DockToggleId=14, DockLeftId=21, DockRightId=22 };
     void appendDockMenu(HMENU root)const{
@@ -1454,7 +1464,8 @@ private:
             // A rejected group must never fall through to a one-item drop.
             result.routed=true;
             if(groupReleaseResolver_){
-                for(const auto& item:pressGroup_)if(!rows_.contains(item))return result;
+                const QSet<QString> current(rows_.cbegin(),rows_.cend());
+                for(const auto& item:pressGroup_)if(!current.contains(item))return result;
                 result.commit=groupReleaseResolver_(pressGroup_,release,WindowFromPoint(release));
             }
             return result;
@@ -1886,11 +1897,13 @@ private:
         if(!SetWindowPos(window_,nullptr,screen.x,screen.y,width_,height_,
                          SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOSENDCHANGING))
             throw std::runtime_error("Position top-level desktop card");
-        // Retain the single-item handlers used by internal drag/reorder.
+        // All external selections, including a newly created single item,
+        // share the refresh/commit path. Internal drags still have their
+        // own release resolver. Keep compatibility with single-only hosts.
         auto route=[](Accept one, NativeDropTargetRegistration::Callback many){
             return [one=std::move(one),many=std::move(many)](const QStringList& paths){
-                if(paths.size()==1)return one && one(paths.front());
-                return paths.size()>1 && many && many(paths);
+                if(many&&!paths.isEmpty())return many(paths);
+                return paths.size()==1 && one && one(paths.front());
             };
         };
         if(!drop_.attach(window_,route(std::move(canAdd),options_.canAddBatch),

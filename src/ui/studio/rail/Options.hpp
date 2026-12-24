@@ -75,6 +75,7 @@ class OptionsFile {
     bool read(QByteArray&,bool&) const;
 public:
     bool writable() const {return valid_;}
+    static QString pathFor(const QString& layout){return layout+QStringLiteral(".rail-v1.json");}
     Options load(const QString& layout);
     bool save(const Options& desired,QString& error);
 };

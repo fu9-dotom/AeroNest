@@ -6,19 +6,19 @@
  std::unique_ptr<AppearanceDialog> weekAppearance_;
  std::unique_ptr<glass_widgets::CityDialog> cityPicker_;
  QPointer<QAction> weekCheck_;
- bool firstLayout_=false,seedMemo_=false,widgetsStarted_=false;
-
+ bool firstLayout_=false,widgetsStarted_=false;
+ static bool isNewProfile(const QString& file){
+  auto present=[](const QString& path){
+   const QFileInfo info(path);return info.exists()||info.isSymLink()||info.isJunction();
+  };
+  return !present(file)&&!present(native_card_ui::AppearanceStore::pathForConfig(file))&&
+    !present(memo::pathForConfig(file))&&!present(glass_widgets::Store::pathFor(file))&&
+    !present(glass_widgets::Store::legacyPath(file))&&!present(studio::PreferenceFile::pathFor(file))&&
+    !present(studio::rail::OptionsFile::pathFor(file))&&!present(file+QStringLiteral(".translate-v1.json"));
+ }
  static bool supportsRail(const QString& kind){return kind==u"grid"||kind==u"files";}
  void initWidgets(){
-  const auto file=glass_widgets::Store::pathFor(args_.config);
   if(!widgetStore_.load(args_.config,widgets_))return;
-  firstLayout_=!QFileInfo::exists(args_.config)&&!QFileInfo::exists(appearancePath_)&&
-               !QFileInfo::exists(memo::pathForConfig(args_.config))&&!QFileInfo::exists(file)&&
-               !QFileInfo::exists(glass_widgets::Store::legacyPath(args_.config));
-  if(firstLayout_){
-   widgets_.week.visible=true;
-   widgets_.shelves[QStringLiteral("grid-1")].enabled=true;
-  }
   // A pre-existing layout is never auto-converted. Discard orphaned view
   // choices in memory only, and write them with the next explicit change.
   for(auto it=widgets_.shelves.begin();it!=widgets_.shelves.end();)
@@ -29,7 +29,7 @@
   RECT view{};qreal scale=1.;
   if(!PositionProbeCard::measureViewport(list,view,scale))return;
   const auto work=pixelRect(view);
-  if(!QFileInfo::exists(args_.config)&&(firstLayout_||widgets_.shelves.contains("grid-1"))){
+  if(!QFileInfo::exists(args_.config)&&widgets_.shelves.contains("grid-1")){
    const double right=work.width()/scale;
    for(auto& c:loaded_.layout.cards){
     if(c.id==u"files-1"){
@@ -234,18 +234,29 @@
   if(!widgets_.week.visible&&!saveWeek(target)){weekPanel_->restore(widgets_.week);return false;}
   syncWeekAction();return true;
  }
- void maybeSeedMemo(){
-  if(!seedMemo_||!widgetsStarted_||!memoReady()||!tray_||closeRequested_||!model_)return;
-  seedMemo_=false;
-  if(!memo_->state().cards.isEmpty()||memoReservations_)return;
-  submitCreateByKind({},CardEditDialog::Mode::Create,{},QStringLiteral("memo"),QStringLiteral("备忘录"),
-    [this](memo::Outcome outcome){if(!outcome.ok()&&!closeRequested_)memoError(outcome.message);});
+ // Persist the empty grid once, even if the user never moves it. Run this
+ // only after the native card has actually been presented, never on preflight.
+ void saveInitialProfile(){
+  QString why;
+  if(!isNewProfile(args_.config)||!native_card_ui::DynamicJointStore::save(args_.config,model_->projection(),&why)){
+   dropNotice(why.isEmpty()?QStringLiteral("未写入初始布局，已有配置已保留。"):why);
+   return;
+  }
+  if(!studioFile_.save(studioPrefs_,why))dropNotice(why);
  }
  void startWidgets(){
   if(!tray_||widgetsStarted_)return;
   widgetsStarted_=true;
   auto* menu=tray_->menu();
+  if(firstLayout_)saveInitialProfile();
   startStudio(menu);
+  if(firstLayout_){
+   firstLayout_=false;
+   // Queue after the island. No modal setup wizard and no repeated pop-up.
+   QTimer::singleShot(0,this,[this]{
+    if(!studioClosing()&&!studioWindow_&&(!settings_||!settings_->isVisible()))showSettings();
+   });
+  }
   auto* check=new QAction(QStringLiteral("时钟与周历"),menu);
   check->setObjectName("trayWeekPanel");weekCheck_=check;check->setCheckable(true);
   menu->insertAction(menu->findChild<QAction*>("traySettings"),check);
@@ -253,10 +264,8 @@
   if(!widgetStore_.writable()){
    check->setEnabled(false);dropNotice(QStringLiteral("组件设置损坏，已保留原文件并使用网格模式。"));return;
   }
-  if(firstLayout_){seedMemo_=writeWidgets(widgets_);}
   if(widgets_.week.visible)setWeekVisible(true);
   syncWeekAction();
-  if(firstLayout_)maybeSeedMemo();
  }
  void releaseWidgets(){
   releaseStudio();

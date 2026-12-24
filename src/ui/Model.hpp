@@ -192,6 +192,28 @@ public:
   Action a{!from?ActionKind::Enter:ActionKind::LocalMove,++serial_,0,id,card,{}};
   ++epoch_;pending_=Pending{a,from,{}};return a;
  }
+ // A card-to-card drop changes ownership only. Keep native visibility and
+ // saved positions intact. Never route this through a reveal + another hide.
+ bool transferSelection(const Id& source,const Id& dest,const std::vector<std::string>& keys,
+                        EditContext expected,QString* error=nullptr){
+  if(!editAllowed(expected)||source==dest||keys.size()<2||
+     !state().rows.count(source)||!state().rows.count(dest)||
+     state().revision==std::numeric_limits<std::uint64_t>::max())return false;
+  std::set<std::string> chosen;
+  for(const auto& key:keys)
+   if(!live_.count(key)||owner(key)!=source||!chosen.insert(key).second)return false;
+  auto next=state();
+  auto& from=next.rows.at(source);auto& to=next.rows.at(dest);
+  // The cursor item is first in the drag payload, not necessarily in the list.
+  // Append in source order regardless of which selected item started the drag.
+  for(const auto& key:from)if(chosen.count(key))to.push_back(key);
+  from.erase(std::remove_if(from.begin(),from.end(),[&](const auto& key){return chosen.count(key)!=0;}),from.end());
+  ++next.revision;
+  if(!dm::validSnapshot(next))return false;
+  auto staged=std::make_unique<dm::Store>(session_,std::move(next),live_);
+  if(!write(geometry_,staged->state(),error))return false;
+  membership_.swap(staged);return true;
+ }
  // A selection is a single transaction. Stage the final row order before
  // touching Explorer; publish it only after a verified ACK and one atomic save.
  std::optional<Action> beginBatchEnter(std::vector<std::string> keys,const Id& card,QString* error=nullptr){

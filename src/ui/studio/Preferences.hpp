@@ -54,8 +54,9 @@ class PreferenceFile {
     }
 public:
     bool writable()const{return valid_;}
+    static QString pathFor(const QString& layout){return layout+QStringLiteral(".studio-v1.json");}
     Preferences load(const QString& layout) {
-        path_=layout+QStringLiteral(".studio-v1.json");
+        path_=pathFor(layout);
         valid_=false;
         if(layout.isEmpty()||!read(last_,present_))return {};
         if(!present_){valid_=true;return {};}

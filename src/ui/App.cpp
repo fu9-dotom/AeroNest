@@ -78,9 +78,23 @@ static QPoint newCardOrigin(QRect work,QSize size,QPoint preferred,const std::ve
  return best;
 }
 static bool jsonSave(const QString&file,const QJsonObject&object){if(file.isEmpty())return true;QSaveFile f(file);f.setDirectWriteFallback(false);const auto bytes=QJsonDocument(object).toJson(QJsonDocument::Indented);return f.open(QIODevice::WriteOnly)&&f.write(bytes)==bytes.size()&&f.commit();}
-static Joint initial(){
+// A v1 workspace always had two fixed cards. Keep that fallback for old
+// profiles with sidecar files but no saved layout, not for a new installation.
+static Joint initial(bool newProfile){
  Joint s;
- for(int i=0;i<2;i++){native_layout::CardState c;c.id=i?QStringLiteral("files-1"):QStringLiteral("grid-1");c.kind=i?QStringLiteral("files"):QStringLiteral("grid");c.name=i?QStringLiteral("文件"):QStringLiteral("快捷方式");c.anchorDip={i?470.:135.,90.};c.expandedSizeDip=i?QSizeF(390,310):QSizeF(285,285);s.layout.cards.push_back(c);s.membership.rows[c.id.toStdString()]={};}return s;
+ native_layout::CardState grid;
+ grid.id=QStringLiteral("grid-1");grid.kind=QStringLiteral("grid");grid.name=QStringLiteral("快捷方式");
+ grid.anchorDip={135.,90.};grid.expandedSizeDip={285.,285.};
+ s.layout.cards.push_back(grid);s.membership.rows.emplace("grid-1",std::vector<std::string>{});
+ if(newProfile){
+  s.layout.version=s.sourceVersion=native_layout::versionForWrite(s.layout);
+ }else{
+  native_layout::CardState files;
+  files.id=QStringLiteral("files-1");files.kind=QStringLiteral("files");files.name=QStringLiteral("文件");
+  files.anchorDip={470.,90.};files.expandedSizeDip={390.,310.};
+  s.layout.cards.push_back(files);s.membership.rows.emplace("files-1",std::vector<std::string>{});
+ }
+ return s;
 }
 class App final:public QObject {
  QApplication&app_;Arguments args_;QThread thread_;Worker*worker_=nullptr;
@@ -326,12 +340,25 @@ class App final:public QObject {
  void dropNotice(const QString& message){
   if(!closeRequested_&&tray_)QToolTip::showText(QCursor::pos(),message);
  }
+ std::set<std::string> desktopRoots_;
+ void cacheDesktopRoots(){
+  // One of the personal/public desktops may previously have been empty.
+  for(const auto* folder:{&FOLDERID_Desktop,&FOLDERID_PublicDesktop}){
+   CComHeapPtr<wchar_t> path;
+   if(SUCCEEDED(SHGetKnownFolderPath(*folder,KF_FLAG_DONT_VERIFY,nullptr,&path))&&path){
+    auto root=id(QString::fromWCharArray(path));
+    if(!root.empty()&&root.back()!='/')root+='/';
+    desktopRoots_.insert(std::move(root));
+   }
+  }
+ }
  bool possibleNewDesktopItem(const std::string& key)const{
   // Do not touch the filesystem or Shell in drag callbacks. A sibling of a
   // known desktop item may have been created since the last inventory pass.
   const auto slash=key.rfind('/');
   if(key.compare(0,5,"file:")!=0||slash==std::string::npos||slash+1==key.size())return false;
   const auto parent=key.substr(0,slash+1);
+  if(desktopRoots_.count(parent))return true;
   const auto sibling=inventory_.entries.lower_bound(parent);
   if(sibling!=inventory_.entries.end()&&sibling->first.compare(0,parent.size(),parent)==0)return true;
   const auto first=inventory_.entries.lower_bound("file:");
@@ -348,7 +375,9 @@ class App final:public QObject {
    if(!seen.insert(key).second||model_->owner(key))continue;
    const auto e=inventory_.entries.find(key);
    if(e==inventory_.entries.end()){
-    if(!allowRefresh||!possibleNewDesktopItem(key))return false;
+    // System icons toggled since the last inventory need the same one-off
+    // recheck as new files. Never accept a reference absent at revalidation.
+    if(!allowRefresh||(!possibleNewDesktopItem(key)&&!path.startsWith(u"::{")))return false;
     needRefresh=true;
    }else if(!e->second.visible)return false;
    keys.push_back(key);
@@ -396,17 +425,32 @@ class App final:public QObject {
   point.x-=LONG(inventory_.iconSize/2);point.y-=LONG(inventory_.iconSize/2);return true;
  }
  PositionProbeCard::DropCommit bindGroupDrop(const QStringList& refs,const Id& source,POINT screen,HWND hit){
-  if(deletion_||refreshDrop_||!modelReady(true)||!cards_.count(source)||refs.size()<2)return {};
+  if(!hit||deletion_||refreshDrop_||!modelReady(true)||!cards_.count(source)||
+     cards_.at(source)->tabHidden()||refs.size()<2)return {};
   const auto view=inventory_.identity;const auto list=reinterpret_cast<HWND>(view.window);
   const auto sourceWindow=cards_.at(source)->hwnd();const auto revision=model_->state().revision;
+  // Resolve the actual hit once, before releasing mouse capture. A drop
+  // on a card must never fall through to placement on the desktop underneath.
+  Id dest;HWND targetWindow=nullptr;
+  for(const auto& [cardId,card]:cards_){
+   const auto hwnd=card->hwnd();
+   if(hit!=hwnd&&!IsChild(hwnd,hit))continue;
+   if(cardId==source||card->tabHidden()||!IsWindowVisible(hwnd))return {};
+   dest=cardId;targetWindow=hwnd;break;
+  }
   POINT native=screen;
-  if(!desktopDestination(list,hit,native))return {};
+  if(!targetWindow&&!desktopDestination(list,hit,native))return {};
   std::vector<std::string> keys;keys.reserve(refs.size());
   for(const auto& ref:refs)keys.push_back(id(ref));
-  auto commit=[this,source,sourceWindow,view,list,hit,revision,native,keys=std::move(keys)]{
+  auto commit=[this,source,sourceWindow,dest,targetWindow,view,list,hit,revision,native,keys=std::move(keys)]{
    if(!mutableNow()||!cards_.count(source)||cards_.at(source)->hwnd()!=sourceWindow||
-      !IsWindow(sourceWindow)||!IsWindow(list)||!IsWindow(hit)||!identityEqual(view,inventory_.identity)||
-      model_->state().revision!=revision||!(hit==list||hit==GetParent(list)||hit==GetAncestor(list,GA_ROOT)))return false;
+      cards_.at(source)->tabHidden()||!IsWindowVisible(sourceWindow)||!IsWindow(list)||!IsWindow(hit)||
+      !identityEqual(view,inventory_.identity)||model_->state().revision!=revision)return false;
+   if(targetWindow){
+    const auto target=cards_.find(dest);
+    if(target==cards_.end()||target->second->hwnd()!=targetWindow||target->second->tabHidden()||
+       !IsWindowVisible(targetWindow)||(hit!=targetWindow&&!IsChild(targetWindow,hit)))return false;
+   }else if(hit!=list&&hit!=GetParent(list)&&hit!=GetAncestor(list,GA_ROOT))return false;
    for(const auto& key:keys){
     const auto e=inventory_.entries.find(key);
     if(e==inventory_.entries.end()||e->second.visible||!e->second.available||model_->owner(key)!=source){
@@ -414,6 +458,14 @@ class App final:public QObject {
     }
    }
    captureGeometry();
+   if(targetWindow){
+    QString error;
+    if(!model_->transferSelection(source,dest,keys,model_->editContext(),&error)){
+     dropNotice(error.isEmpty()?QStringLiteral("未能移动，所选项目仍在原卡片中。"):error);
+     return false;
+    }
+    render();return true;
+   }
    auto action=model_->beginBatchLeave(keys,source,{native.x,native.y});
    if(!action){dropNotice(QStringLiteral("本次无法保存全部位置，项目仍保留在卡片中。"));return false;}
    status_=QStringLiteral("pending-group-leave");
@@ -1188,8 +1240,11 @@ public:
  }
  App(QApplication&app,Arguments args,qint64 beforeMain,qint64 mainInit)
      :app_(app),args_(std::move(args)),beforeMain_(beforeMain),processInit_(beforeMain+mainInit){
-  clock_.start();loaded_=initial();
-  if(QFileInfo::exists(args_.config)){auto saved=native_card_ui::DynamicJointStore::load(args_.config);if(!saved)throw std::runtime_error("INVALID_EXISTING_CANDIDATE_CONFIG");loaded_=std::move(*saved);}
+  clock_.start();
+  firstLayout_=isNewProfile(args_.config);
+  cacheDesktopRoots();
+  if(QFileInfo::exists(args_.config)){auto saved=native_card_ui::DynamicJointStore::load(args_.config);if(!saved)throw std::runtime_error("INVALID_EXISTING_CANDIDATE_CONFIG");loaded_=std::move(*saved);firstLayout_=false;}
+  else loaded_=initial(firstLayout_);
   if(!QDir().mkpath(QFileInfo(args_.config).absolutePath()))throw std::runtime_error("CONFIG_DIRECTORY");
   sidecarBase_=startup_icons::localBase(args_.config);
   appearancePath_=native_card_ui::AppearanceStore::pathForConfig(args_.config);
@@ -1272,11 +1327,11 @@ static qint64 beforeMainMs(){
 }
 int main(int argc,char**argv){
  const auto beforeMain=beforeMainMs();QElapsedTimer mainTimer;mainTimer.start();
- QApplication app(argc,argv);app.setQuitOnLastWindowClosed(false);app.setApplicationName(QStringLiteral("AeroNest"));app.setApplicationVersion(QStringLiteral("1.0.0"));
+ QApplication app(argc,argv);app.setQuitOnLastWindowClosed(false);app.setApplicationName(QStringLiteral("AeroNest"));app.setApplicationVersion(QStringLiteral("1.0.1"));
  try{
   const QStringList a=app.arguments();v3ui::Arguments args;QString check;
   for(int i=1;i<a.size();i++){
-   if(a[i]==u"--version"){fprintf(stdout,"AeroNest 1.0.0 (Windows x64)\n");return 0;}
+   if(a[i]==u"--version"){fprintf(stdout,"AeroNest 1.0.1 (Windows x64)\n");return 0;}
    if(a[i]==u"--help"){fprintf(stdout,"AeroNest [--config ABSOLUTE_JSON] [--self-check ABSOLUTE_REPORT_JSON]\n");return 0;}
    QString*v=nullptr;
    if(a[i]==u"--bridge")v=&args.bridge;else if(a[i]==u"--bridge-sha")v=&args.sha;else if(a[i]==u"--config")v=&args.config;

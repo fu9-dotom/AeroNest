@@ -7,6 +7,8 @@
 #include <ole2.h>
 #include <shellapi.h>
 #include <shlobj_core.h>
+#include <shobjidl.h>
+#include <atlbase.h>
 
 #include <QStringList>
 
@@ -114,9 +116,9 @@ private:
             highlight(false);
             if (!effect)
                 return E_POINTER;
-            const bool copyOffered = (*effect & DROPEFFECT_COPY) != 0;
+            const DWORD offered = referenceEffect(*effect);
             *effect = DROPEFFECT_NONE;
-            if (!copyOffered || !active_)
+            if (!offered || !active_)
                 return S_OK;
 
             try {
@@ -126,7 +128,7 @@ private:
                 if (acceptable) {
                     offeredPaths_ = std::move(paths);
                     highlight(true);
-                    *effect = DROPEFFECT_COPY;
+                    *effect = offered;
                 }
             } catch (...) {
                 offeredPaths_.clear();
@@ -139,9 +141,9 @@ private:
             const Hold alive(this);
             if (!effect)
                 return E_POINTER;
-            const bool copyOffered = (*effect & DROPEFFECT_COPY) != 0;
+            const DWORD offered = referenceEffect(*effect);
             *effect = DROPEFFECT_NONE;
-            if (!copyOffered || !active_ || offeredPaths_.isEmpty()){
+            if (!offered || !active_ || offeredPaths_.isEmpty()){
                 highlight(false);
                 return S_OK;
             }
@@ -151,10 +153,10 @@ private:
                 // validates every item, even if Explorer replaced the data object.
                 const auto paths = offeredPaths_;
                 if (paths.size() > 1 || canAccept(paths))
-                    *effect = DROPEFFECT_COPY;
+                    *effect = offered;
             } catch (...) {
             }
-            highlight(*effect==DROPEFFECT_COPY);
+            highlight(*effect!=DROPEFFECT_NONE);
             return S_OK;
         }
 
@@ -173,23 +175,23 @@ private:
             highlight(false);
             if (!effect)
                 return E_POINTER;
-            const bool copyOffered = (*effect & DROPEFFECT_COPY) != 0;
+            const DWORD offered = referenceEffect(*effect);
             *effect = DROPEFFECT_NONE;
-            if (!copyOffered || !active_)
+            if (!offered || !active_)
                 return S_OK;
 
             try {
                 const auto paths = readPaths(data);
-                // Validate the actual drop payload again. A successful COPY
+                // Validate the actual drop payload again. A successful COPY or LINK
                 // means only that the app accepted references for processing.
                 const auto acceptable=canAccept(paths);
                 if (acceptable) {
                     const auto add = add_;
                     if (add && add(paths))
-                        *effect = DROPEFFECT_COPY;
+                        *effect = offered;
                 }
                 if(diagnostic_)std::fprintf(stderr,"OLE_DROP_PATHS=%d ACCEPTABLE=%d QUEUED=%d\n",
-                    int(paths.size()),int(acceptable),int(*effect==DROPEFFECT_COPY));
+                    int(paths.size()),int(acceptable),int(*effect!=DROPEFFECT_NONE));
             } catch (...) {
                 // Don't propagate a C++ exception across the COM boundary.
             }
@@ -264,7 +266,7 @@ private:
             return 0;
         }
 
-        static QStringList readPaths(IDataObject* data)
+        static QStringList readFilePaths(IDataObject* data)
         {
             if (!data)
                 return {};
@@ -293,6 +295,59 @@ private:
                 result.push_back(QString::fromWCharArray(path.data(), length));
             }
             return result;
+        }
+
+        // A reference is never a move. Explorer may offer LINK only when
+        // a selection includes a virtual desktop item (e.g. This PC).
+        static DWORD referenceEffect(DWORD mask) noexcept
+        {
+            if (mask & DROPEFFECT_COPY) return DROPEFFECT_COPY;
+            return mask & DROPEFFECT_LINK;
+        }
+
+        static QString shellName(IShellItem* item, SIGDN type)
+        {
+            CComHeapPtr<wchar_t> name;
+            if (FAILED(item->GetDisplayName(type, &name)) || !name)
+                return {};
+            const size_t length = wcsnlen_s(name, 32768);
+            return length && length < 32768 ? QString::fromWCharArray(name, int(length)) : QString{};
+        }
+
+        static QStringList readPaths(IDataObject* data)
+        {
+            if (!data) return {};
+            auto paths = readFilePaths(data);
+            static const auto shellIdList = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"Shell IDList Array"));
+            FORMATETC shell{shellIdList, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+            if (!shellIdList || data->QueryGetData(&shell) != S_OK)
+                return paths;
+
+            // Ctrl+A on the desktop can mix files with non-file objects. In
+            // that case HDROP may be absent or contain just the file subset.
+            CComPtr<IShellItemArray> selection;
+            DWORD count = 0;
+            if (FAILED(SHCreateShellItemArrayFromDataObject(data, IID_PPV_ARGS(&selection))) ||
+                !selection || FAILED(selection->GetCount(&count)) || !count ||
+                count > DropBytes / (2 * sizeof(wchar_t)))
+                return {};
+            if (paths.size() == qsizetype(count)) return paths;
+            if (paths.size() > qsizetype(count)) return {};
+            paths.clear();
+            size_t used = sizeof(wchar_t);
+            for (DWORD i = 0; i < count; ++i) {
+                CComPtr<IShellItem> item;
+                if (FAILED(selection->GetItemAt(i, &item)) || !item)
+                    return {};
+                // Use the same identity as Worker::enumerate. Never resolve a
+                // .lnk to its target or split the batch by file extension.
+                auto ref = shellName(item, SIGDN_FILESYSPATH);
+                if (ref.isEmpty()) ref = shellName(item, SIGDN_DESKTOPABSOLUTEPARSING);
+                used += (size_t(ref.size()) + 1) * sizeof(wchar_t);
+                if (ref.isEmpty() || used > DropBytes) return {};
+                paths.append(std::move(ref));
+            }
+            return paths;
         }
 
         volatile LONG refs_ = 1;
