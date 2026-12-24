@@ -76,4 +76,4 @@
 
 灵动岛的悬停展开、组件布局和 Agent 状态展示参考了 [Toprail](https://github.com/CuO-kokomi/toprail)。感谢作者分享设计与源码。
 
-AeroNest 使用 C++17 和 Qt 6 开发。第三方组件及许可见 [第三方声明](THIRD-PARTY-NOTICES.md)。
+AeroNest 使用 C++17 和 Qt 6 开发。第三方组件及许可见 [第三方声明](THIRD-PARTY-NOTICES.md)
